@@ -1,0 +1,24 @@
+{
+  "ingested_at_utc": "2026-12-07T14:37:46.159201+00:00",
+  "endpoints": {
+    "arbitrum": "https://gmx.squids.live/gmx-synthetics-arbitrum:prod/api/graphql",
+    "avalanche": "https://gmx.squids.live/gmx-synthetics-avalanche:prod/api/graphql",
+    "arb_price": "data-api.binance.vision"
+  },
+  "referral_census_window_utc": [
+    "2026-06-01T00:00:00+00:00",
+    "2026-12-01T00:00:00+00:00"
+  ],
+  "files": {
+    "arb_affiliate_hourly.parquet": 55255,
+    "arb_affiliate_trader_hourly.parquet": 36763,
+    "arb_first_referrals.parquet": 113073,
+    "arb_price_daily.parquet": 520,
+    "arb_protocol_daily.parquet": 1241,
+    "arb_referral_code_owners.parquet": 211,
+    "arb_referrer_tiers.parquet": 243,
+    "arb_trader_hourly.parquet": 152991,
+    "arb_trader_referrals.parquet": 2935,
+    "avax_protocol_daily.parquet": 1233
+  }
+}

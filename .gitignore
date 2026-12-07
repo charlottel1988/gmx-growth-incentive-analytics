@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+data/raw/*.parquet
+data/gmx_growth.duckdb
+data/gmx_growth.duckdb.wal
+*.tmp
