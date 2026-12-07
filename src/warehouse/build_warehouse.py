@@ -74,7 +74,8 @@ def build_warehouse() -> dict:
         (c.position_fee_usd + c.borrowing_fee_usd + c.liquidation_fee_usd + c.swap_fee_usd) AS total_fee_usd,
         p.arb_close_usd,
         CASE
-            WHEN c.date_utc BETWEEN DATE '2023-08-01' AND DATE '2023-11-07' THEN 'PRE_STIP'
+            WHEN c.date_utc BETWEEN DATE '2023-08-01' AND DATE '2023-08-14' THEN 'LAUNCH_RAMP'
+            WHEN c.date_utc BETWEEN DATE '2023-08-15' AND DATE '2023-11-07' THEN 'PRE_STIP'
             WHEN c.date_utc BETWEEN DATE '2023-11-08' AND DATE '2024-03-29' THEN 'STIP_ACTIVE'
             WHEN c.date_utc BETWEEN DATE '2024-03-30' AND DATE '2024-06-15' THEN 'POST_STIP_COOLDOWN'
             WHEN c.date_utc BETWEEN DATE '2024-06-16' AND DATE '2024-09-15' THEN 'LTIPP_STIP_BRIDGE'
@@ -139,34 +140,47 @@ def build_warehouse() -> dict:
       ON LOWER(t.trader) = r.trader;
     """)
 
-    # DWD: First referral bindings (Acquisition funnel top of funnel)
+    # DWD: First referral bindings — strictly deduplicated to 1 earliest binding per trader
     con.execute("""
     CREATE TABLE dwd_first_referrals AS
+    WITH dedup AS (
+        SELECT
+            f.id,
+            LOWER(f.trader) AS trader,
+            f.referral_code,
+            f.referral_code_decoded,
+            LOWER(o.owner) AS code_owner_affiliate,
+            CASE WHEN LOWER(f.trader) = LOWER(o.owner) THEN TRUE ELSE FALSE END AS is_self_bound,
+            f.timestamp AS bind_ts,
+            CAST(to_timestamp(f.timestamp) AT TIME ZONE 'UTC' AS DATE) AS bind_date_utc,
+            DATE_TRUNC('month', CAST(to_timestamp(f.timestamp) AT TIME ZONE 'UTC' AS DATE)) AS bind_month_utc,
+            ROW_NUMBER() OVER (PARTITION BY LOWER(f.trader) ORDER BY f.timestamp ASC, f.id ASC) AS rn
+        FROM ods_first_referrals f
+        LEFT JOIN ods_referral_code_owners o
+          ON f.referral_code = o.referral_code
+    )
     SELECT
-        f.id,
-        LOWER(f.trader) AS trader,
-        f.referral_code,
-        f.referral_code_decoded,
-        LOWER(o.owner) AS code_owner_affiliate,
-        CASE WHEN LOWER(f.trader) = LOWER(o.owner) THEN TRUE ELSE FALSE END AS is_self_bound,
-        f.timestamp AS bind_ts,
-        CAST(to_timestamp(f.timestamp) AT TIME ZONE 'UTC' AS DATE) AS bind_date_utc,
-        DATE_TRUNC('month', CAST(to_timestamp(f.timestamp) AT TIME ZONE 'UTC' AS DATE)) AS bind_month_utc
-    FROM ods_first_referrals f
-    LEFT JOIN ods_referral_code_owners o
-      ON f.referral_code = o.referral_code;
+        id, trader, referral_code, referral_code_decoded, code_owner_affiliate,
+        is_self_bound, bind_ts, bind_date_utc, bind_month_utc
+    FROM dedup
+    WHERE rn = 1;
     """)
 
-    # DWD: Referrer Tiers (GMX tierId: 0=Tier 1 [5% disc / 5% rebate], 1=Tier 2 [10% / 10%], 2=Tier 3 [10% / 15% + 5% esGMX])
+    # DWD: Referrer Tiers — zero label collisions across all on-chain tierId values (0..7)
     con.execute("""
     CREATE TABLE dwd_referrer_tiers AS
     SELECT
         LOWER(affiliate) AS affiliate,
         CAST(tier_id AS INTEGER) AS tier_id,
         CASE CAST(tier_id AS INTEGER)
-            WHEN 0 THEN 'Tier 1 (Default)'
-            WHEN 1 THEN 'Tier 2 (Partner)'
-            WHEN 2 THEN 'Tier 3 (VIP Partner)'
+            WHEN 0 THEN 'Tier 0 (Standard)'
+            WHEN 1 THEN 'Tier 1 (Partner)'
+            WHEN 2 THEN 'Tier 2 (VIP Partner)'
+            WHEN 3 THEN 'Tier 3 (Official Discount)'
+            WHEN 4 THEN 'Tier 4 (Official Discount)'
+            WHEN 5 THEN 'Tier 5 (Custom Partner)'
+            WHEN 6 THEN 'Tier 6 (Custom Partner)'
+            WHEN 7 THEN 'Tier 7 (Custom Partner)'
             ELSE 'Tier ' || CAST(tier_id AS VARCHAR)
         END AS tier_label
     FROM ods_referrer_tiers;
@@ -225,7 +239,7 @@ def build_warehouse() -> dict:
     SELECT
         a.affiliate,
         COALESCE(rt.tier_id, 0) AS tier_id,
-        COALESCE(rt.tier_label, 'Tier 1 (Default)') AS tier_label,
+        COALESCE(rt.tier_label, 'Tier 0 (Standard)') AS tier_label,
         a.active_days,
         a.total_trades,
         a.total_volume_usd,
@@ -260,20 +274,28 @@ def build_warehouse() -> dict:
     ORDER BY a.total_volume_usd DESC;
     """)
 
-    # ADS 2: Acquisition Funnel & Cohort Retention (fast hash-join implementation)
+    # ADS 2: Acquisition Funnel & Cohort Retention (1 row per unique bound trader; strictly post-bind volume only)
     con.execute("""
     CREATE TABLE ads_acquisition_funnel AS
-    WITH trader_activity AS (
+    WITH trader_post_bind AS (
         SELECT
-            trader,
-            MIN(date_utc) AS first_trade_date,
-            MAX(date_utc) AS last_trade_date,
-            COUNT(DISTINCT date_utc) AS active_trade_days,
-            SUM(volume_usd) AS total_volume_usd,
-            SUM(discounts_usd) AS total_discounts_usd,
-            SUM(affiliate_rewards_usd) AS total_affiliate_rewards_usd
-        FROM dwd_trader_hourly
-        GROUP BY trader
+            f.trader,
+            MIN(t.date_utc) AS first_trade_date,
+            MAX(t.date_utc) AS last_trade_date,
+            COUNT(DISTINCT t.date_utc) AS active_trade_days,
+            SUM(t.volume_usd) AS total_volume_usd,
+            SUM(t.discounts_usd) AS total_discounts_usd,
+            SUM(t.affiliate_rewards_usd) AS total_affiliate_rewards_usd
+        FROM dwd_first_referrals f
+        JOIN dwd_trader_hourly t
+          ON f.trader = t.trader AND t.date_utc >= f.bind_date_utc
+        GROUP BY f.trader
+    ),
+    trader_pre_bind AS (
+        SELECT DISTINCT f.trader
+        FROM dwd_first_referrals f
+        JOIN dwd_trader_hourly t
+          ON f.trader = t.trader AND t.date_utc < f.bind_date_utc
     ),
     trader_retention AS (
         SELECT
@@ -281,7 +303,7 @@ def build_warehouse() -> dict:
             MAX(CASE WHEN t.date_utc BETWEEN a.first_trade_date + INTERVAL 1 DAY AND a.first_trade_date + INTERVAL 7 DAY THEN 1 ELSE 0 END) AS has_d7_repeat,
             MAX(CASE WHEN t.date_utc BETWEEN a.first_trade_date + INTERVAL 8 DAY AND a.first_trade_date + INTERVAL 30 DAY THEN 1 ELSE 0 END) AS has_d30_repeat
         FROM (SELECT DISTINCT trader, date_utc FROM dwd_trader_hourly) t
-        JOIN trader_activity a ON t.trader = a.trader
+        JOIN trader_post_bind a ON t.trader = a.trader
         GROUP BY t.trader
     )
     SELECT
@@ -291,20 +313,27 @@ def build_warehouse() -> dict:
         f.referral_code_decoded,
         f.code_owner_affiliate,
         f.is_self_bound,
-        CASE WHEN a.first_trade_date IS NOT NULL AND a.first_trade_date >= f.bind_date_utc THEN 1 ELSE 0 END AS converted_to_trade,
+        CASE
+            WHEN f.is_self_bound THEN 'Self-Bound Referral'
+            WHEN UPPER(COALESCE(f.referral_code_decoded, '')) LIKE '%DIRECT_GMX%'
+              OR UPPER(COALESCE(f.referral_code_decoded, '')) LIKE '%EARNED_TRADER_DISCOUNT%' THEN 'Official GMX Protocol Code'
+            ELSE 'External Affiliate / KOL'
+        END AS acquisition_source,
+        CASE WHEN pre.trader IS NOT NULL THEN TRUE ELSE FALSE END AS had_pre_bind_trades,
+        CASE WHEN a.first_trade_date IS NOT NULL THEN 1 ELSE 0 END AS converted_to_trade,
         a.first_trade_date,
         CASE
-            WHEN a.first_trade_date IS NOT NULL AND a.first_trade_date >= f.bind_date_utc
+            WHEN a.first_trade_date IS NOT NULL
             THEN DATE_DIFF('day', f.bind_date_utc, a.first_trade_date)
             ELSE NULL
         END AS days_to_first_trade,
         CASE
-            WHEN a.first_trade_date IS NULL OR a.first_trade_date < f.bind_date_utc THEN NULL
+            WHEN a.first_trade_date IS NULL THEN NULL
             WHEN a.first_trade_date > DATE '2026-11-23' THEN NULL
             ELSE COALESCE(r.has_d7_repeat, 0)
         END AS retained_d7,
         CASE
-            WHEN a.first_trade_date IS NULL OR a.first_trade_date < f.bind_date_utc THEN NULL
+            WHEN a.first_trade_date IS NULL THEN NULL
             WHEN a.first_trade_date > DATE '2026-10-31' THEN NULL
             ELSE COALESCE(r.has_d30_repeat, 0)
         END AS retained_d30,
@@ -313,7 +342,8 @@ def build_warehouse() -> dict:
         COALESCE(a.total_discounts_usd, 0.0) AS total_discounts_usd,
         COALESCE(a.total_affiliate_rewards_usd, 0.0) AS total_affiliate_rewards_usd
     FROM dwd_first_referrals f
-    LEFT JOIN trader_activity a ON f.trader = a.trader
+    LEFT JOIN trader_post_bind a ON f.trader = a.trader
+    LEFT JOIN trader_pre_bind pre ON f.trader = pre.trader
     LEFT JOIN trader_retention r ON f.trader = r.trader;
     """)
 

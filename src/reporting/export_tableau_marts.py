@@ -53,11 +53,7 @@ def run() -> dict[str, int]:
         "tableau_funnel_monthly.csv": """
             SELECT
                 CAST(bind_month_utc AS VARCHAR) AS bind_month,
-                CASE
-                    WHEN is_self_bound THEN 'Self-Bound Referral'
-                    WHEN UPPER(COALESCE(referral_code_decoded, '')) LIKE '%DIRECT_GMX%' THEN 'Official GMX Direct'
-                    ELSE 'External Affiliate / KOL'
-                END AS source_type,
+                acquisition_source AS source_type,
                 COUNT(*) AS bound_traders,
                 SUM(converted_to_trade) AS converted_traders,
                 COUNT(retained_d7) AS d7_eligible,

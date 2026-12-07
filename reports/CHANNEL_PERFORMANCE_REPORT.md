@@ -39,15 +39,17 @@
 
 | Rank | Affiliate | Tier | Segment | Active Traders | 6M Volume ($M) | Rebates ($K) | Rebate (bps) | Self-Ref Share |
 | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | `0x31e3...c3f2` | Tier 4 | `KEY_PARTNER_KOL` | 455 | $2,231.24M | $0.0K | 0.00 | 0.0% |
-| 2 | `0x2532...4e84` | Tier 1 (Default) | `KEY_PARTNER_KOL` | 1,325 | $2,075.56M | $51.4K | 0.25 | 0.0% |
-| 3 | `0xd426...d197` | Tier 3 | `KEY_PARTNER_KOL` | 471 | $1,641.86M | $0.0K | 0.00 | 0.0% |
-| 4 | `0xdea7...087c` | Tier 3 (VIP Partner) | `KEY_PARTNER_KOL` | 23 | $375.67M | $28.5K | 0.76 | 0.0% |
-| 5 | `0xf487...6a62` | Tier 2 (Partner) | `MID_AFFILIATE` | 0 | $261.02M | $3.9K | 0.15 | 0.0% |
-| 6 | `0x4087...a54d` | Tier 6 | `GROWTH_AFFILIATE` | 13 | $230.85M | $19.8K | 0.86 | 0.0% |
-| 7 | `0x798f...ef10` | Tier 3 (VIP Partner) | `KEY_PARTNER_KOL` | 58 | $227.08M | $17.5K | 0.77 | 0.0% |
-| 8 | `0xbcba...aae5` | Tier 6 | `MID_AFFILIATE` | 1 | $225.70M | $17.3K | 0.76 | 0.0% |
-| 9 | `0xc192...0da4` | Tier 6 | `MID_AFFILIATE` | 2 | $192.00M | $15.0K | 0.78 | 0.0% |
-| 10 | `0x4cd8...0f7f` | Tier 6 | `MID_AFFILIATE` | 1 | $140.13M | $8.6K | 0.61 | 0.0% |
+| 1 | `0x31e3...c3f2` | Tier 4 (Official Discount) | `KEY_PARTNER_KOL` | 455 | $2,231.24M | $0.0K | 0.00 | 0.0% |
+| 2 | `0x2532...4e84` | Tier 0 (Standard) | `KEY_PARTNER_KOL` | 1,325 | $2,075.56M | $51.4K | 0.25 | 0.0% |
+| 3 | `0xd426...d197` | Tier 3 (Official Discount) | `KEY_PARTNER_KOL` | 471 | $1,641.86M | $0.0K | 0.00 | 0.0% |
+| 4 | `0xdea7...087c` | Tier 2 (VIP Partner) | `KEY_PARTNER_KOL` | 23 | $375.67M | $28.5K | 0.76 | 0.0% |
+| 5 | `0xf487...6a62` | Tier 1 (Partner) | `MID_AFFILIATE` | 0 | $261.02M | $3.9K | 0.15 | 0.0% |
+| 6 | `0x4087...a54d` | Tier 6 (Custom Partner) | `GROWTH_AFFILIATE` | 13 | $230.85M | $19.8K | 0.86 | 0.0% |
+| 7 | `0x798f...ef10` | Tier 2 (VIP Partner) | `KEY_PARTNER_KOL` | 58 | $227.08M | $17.5K | 0.77 | 0.0% |
+| 8 | `0xbcba...aae5` | Tier 6 (Custom Partner) | `MID_AFFILIATE` | 1 | $225.70M | $17.3K | 0.76 | 0.0% |
+| 9 | `0xc192...0da4` | Tier 6 (Custom Partner) | `MID_AFFILIATE` | 2 | $192.00M | $15.0K | 0.78 | 0.0% |
+| 10 | `0x4cd8...0f7f` | Tier 6 (Custom Partner) | `MID_AFFILIATE` | 1 | $140.13M | $8.6K | 0.61 | 0.0% |
+
+> **Attribution Boundary Note**: On-chain `affiliateReferralTradeStatsByHours` records exact historical affiliate volume & rebates (`$8,995.16M` / `$244,970.20`, reconciling to `$0.00` with `traderReferralTradeStatsByHours`), whereas `traderReferrals` only exposes each trader's **latest** bound affiliate. Consequently, `165` affiliates (`4.8%` of volume, including Rank #5) show `0` *current* mapped traders because their historical traders later switched to another code (often GMX official discount codes). Similarly, `SELF_REFERRAL_ONLY` (`46` affiliates) counts affiliates whose sole mapped trader is themselves; an additional `13` self-referring addresses also referred external traders (total `59` exact self-referrals in `ANTI_SYBIL_LEAKAGE_REPORT.md`).
 
 ![Channel Quality](figures/fig01_channel_quality.png)

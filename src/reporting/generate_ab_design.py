@@ -35,7 +35,7 @@ def sample_size_two_proportions(p0: float, mde_abs: float, alpha: float = 0.05, 
 def run() -> Path:
     con = duckdb.connect(str(DB_PATH), read_only=True)
 
-    # Real baseline metrics from 6-month census
+    # Real baseline metrics strictly on the target External Affiliate / KOL cohort (excluding auto-bound protocol codes)
     n_bound_6m, n_conv_6m, p_conv, n_d7_elig, p_d7 = con.execute("""
         SELECT
             COUNT(*),
@@ -44,6 +44,7 @@ def run() -> Path:
             COUNT(retained_d7),
             AVG(retained_d7)
         FROM ads_acquisition_funnel
+        WHERE acquisition_source = 'External Affiliate / KOL'
     """).fetchone()
 
     weekly_new_bound = n_bound_6m / 26.0
@@ -58,7 +59,7 @@ def run() -> Path:
     avg_vol_per_conv = con.execute("""
         SELECT AVG(total_volume_usd), STDDEV_SAMP(total_volume_usd)
         FROM ads_acquisition_funnel
-        WHERE converted_to_trade = 1
+        WHERE acquisition_source = 'External Affiliate / KOL' AND converted_to_trade = 1
     """).fetchone()
 
     con.close()
@@ -83,7 +84,7 @@ def run() -> Path:
     md = [
         "# A/B Experiment Design: Next-Generation Referral & Onboarding Rebate Policy",
         "",
-        "> **100% Real-Data Grounded**: All baseline rates, weekly traffic volumes, and variance parameters below are computed directly from the 6-month GMX v2 Arbitrum census (`2026-06-01` to `2026-11-30`).",
+        "> **100% Real-Data Grounded**: All baseline rates, weekly traffic volumes, and variance parameters below are computed directly from the **External Affiliate / KOL cohort** of the 6-month GMX v2 Arbitrum census (`2026-06-01` to `2026-11-30`), explicitly excluding auto-bound GMX protocol discount codes so power calculations reflect the true target population.",
         "",
         "## 1. Business Hypothesis & Treatment Design",
         "",

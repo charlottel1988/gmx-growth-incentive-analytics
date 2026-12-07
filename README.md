@@ -13,8 +13,8 @@
 Designed specifically for **Web3 Growth Data Analyst / Channel Operations Analyst / Business Finance & Marketing Risk** roles, this project analyzes real GMX v2 referral operations (`2026-06-01` to `2026-11-30` full census: **374 affiliates**, **2,935 active referred traders**, **113,073 new referral bindings**, **$9.00B referred volume**) and evaluates Arbitrum's **12M ARB STIP / LTIPP** incentive campaigns (`2023-08-01` to `2024-12-31`):
 
 - **Channel & Affiliate Performance**: Top 1% (`4` affiliates) drive **70.31%** of referred volume (Top 10 = **84.5%**); total 6-month channel subsidy reached **$535.9K** (`$245.0K` rebates + `$290.9K` trader discounts, `0.60 bps` blended cost).
-- **Acquisition Funnel & Simpson's Paradox**: Blended bind-to-trade conversion appears to be `1.57%` (`1,775 / 113,073`) because `111,093` wallets auto-bound GMX's official direct discount code (`0.28%` conversion). Isolating **External Affiliate / KOL channels** reveals **`74.47%`** bind-to-trade conversion, **`64.1%` D7 repeat**, and **`50.5%` D30 retention** (right-censoring calibrated with Wilson 95% CIs).
-- **Natural-Experiment DiD (Arbitrum vs. Avalanche) — STIP Incentive ROI**: Using GMX v2 on Avalanche (identical protocol, 0 ARB subsidy) as a natural control group (**parallel-trends pre-test passed**: `p = 0.817` volume, `p = 0.865` fees), STIP drove **`+99.7%`** incremental volume (`+$14.80B`, **`$916.4` volume per $1 direct ARB subsidy**) and **`+83.1%`** incremental fees (`+$11.03M` → **`68.3%` Direct Fee ROI** at real avg Binance `ARBUSDT = $1.6156`). Post-STIP lift decayed sharply (`+28.7%` cooldown → organic baseline indistinguishable from zero), quantifying mercenary liquidity decay.
+- **Acquisition Funnel & Simpson's Paradox**: Blended bind-to-trade conversion appears to be `1.85%` (`2,094 / 112,985`) because `111,364` wallets auto-bound GMX's official protocol discount codes (`0.63%` conversion). Isolating **External Affiliate / KOL channels** reveals **`86.21%`** bind-to-trade conversion, **`63.3%` D7 repeat**, and **`49.1%` D30 retention** (strictly deduplicated to 1 row per unique trader, post-bind volume only, right-censoring calibrated with Wilson 95% CIs).
+- **Natural-Experiment DiD (Arbitrum vs. Avalanche) — STIP Incentive ROI**: Using GMX v2 on Avalanche (identical protocol, 0 ARB subsidy) as a natural control group (**parallel-trends pre-test passed**: `p = 0.790` volume, `p = 0.778` fees; post-launch stabilized baseline `2023-08-15` to `2023-11-07`), STIP drove statistically significant **`+116.1%`** incremental volume (`p = 0.0027`, `+$15.93B`, **`$986.2` volume per $1 direct ARB subsidy**) and **`+94.7%`** incremental fees (`p = 0.0121`, `+$11.82M` → **`73.2%` Direct Fee ROI** at real avg Binance `ARBUSDT = $1.6156`). Post-STIP lift decayed sharply (`+39.3%`, `p = 0.196` cooldown → organic baseline indistinguishable from zero), quantifying mercenary liquidity decay.
 - **Anti-Sybil & Rebate Leakage Audit**: Just **59 deterministic exact self-referral addresses (`trader == affiliate`, 2.01% of traders)** captured **`$133,986` = `25.00%`** of all referral subsidies (`$1.65B` volume). Including 1-to-1 dedicated whale proxies (`35`), captive affiliates (`9`), and burst wash suspects (`7`), **3.75% of traders accounted for `$183,046` (`34.16%`) of total payouts**.
 - **Actionable Deliverables**: Data-grounded **A/B Experiment Design** (MDE, power analysis, SRM & guardrails), a **formatted multi-sheet Excel Weekly Ops Report** with live formulas, a **SQL Casebook**, and **5 Tableau Public–ready CSV marts**.
 
@@ -27,16 +27,16 @@ Designed specifically for **Web3 Growth Data Analyst / Channel Operations Analys
 - 呈现极端二八效应：**Top 1%（4 家代理）贡献 `70.31%` 成交额**（Top 10 占 `84.5%`，Top 20 占 `92.4%`）。
 
 ### 2. 拉新漏斗与生命周期（[FUNNEL_LIFECYCLE_REPORT.md](reports/FUNNEL_LIFECYCLE_REPORT.md)）
-- **拆解混合漏斗陷阱**：整体绑定→首单转化率仅 `1.57%`，原因是 GMX 官方自动绑定码占了 `111,093` 户（转化 `0.28%`）；剔除后，**外部 KOL/代理渠道的绑定→首单转化率高达 `74.47%`**，校准后的 **D7 复交易率 `64.1%`**、**D30 留存 `50.5%`**。
+- **拆解混合漏斗陷阱**：严格按唯一地址去重（`112,985` 户）并仅统计绑定后成交额（`$6.35B ≤ $9.00B`）后，整体绑定→首单转化率仅 `1.85%`，原因是 GMX 官方自动折扣码（`DIRECT_GMX_DISCOUNT` / `EARNED_TRADER_DISCOUNT`）占了 `111,364` 户（转化 `0.63%`）；剔除后，**外部 KOL/代理渠道的绑定→首单转化率高达 `86.21%`**，校准后的 **D7 复交易率 `63.3%`**、**D30 留存 `49.1%`**。
 - **五阶段生命周期分层**（截至 `2026-11-30`）：`14.0%` 的 `MATURE_CORE`（412 户，中位活跃 51 天）贡献 **`68.8%`（`$6.19B`）** 成交额；`20.0%` 的 `DORMANT_AT_RISK`（586 户，历史成交 `$1.14B`）是召回核心池。
 
 ### 3. 自然实验 DiD 评估 Arbitrum STIP 激励 ROI（[INCENTIVE_DID_ROI_REPORT.md](reports/INCENTIVE_DID_ROI_REPORT.md)）
-- **自然实验设计**：以获得 1,200 万 ARB 激励的 **GMX v2 Arbitrum** 为实验组，以完全相同协议但零激励的 **GMX v2 Avalanche** 为对照组，使用 Newey-West HAC 稳健标准误检验。
-- **事前平行趋势检验通过**：成交额 `p = 0.8171`、协议手续费 `p = 0.8653`。
+- **自然实验设计**：以获得 1,200 万 ARB 激励的 **GMX v2 Arbitrum** 为实验组，以完全相同协议但零激励的 **GMX v2 Avalanche** 为对照组，剔除上线前两周冷启动噪声（基期 `2023-08-15` 至 `2023-11-07`，85 天），使用 Newey-West HAC 稳健标准误检验。
+- **事前平行趋势检验通过**：成交额 `p = 0.7899`、协议手续费 `p = 0.7776`。
 - **STIP 激励效果与 ROI**（按同期真实 Binance `ARBUSDT` 日均收盘价 `$1.6156` 折算，1,000 万直投激励成本 `$16.16M`）：
-  - 因果增量成交额 **`+$14.80B`**（`+99.7%`），每 `$1` 补贴撬动 **`$916.4`** 增量成交额；
-  - 因果增量手续费 **`+$11.03M`**（`+83.1%`），**直接手续费 ROI = `68.3%`**（含生态拨款 1,200 万 ARB 口径为 `56.9%`）。
-- **雇佣兵流动性衰减**：激励结束后，成交额 DiD 提升迅速回落（冷却期 `+28.7%` → 停发后回归基准），实证说明纯代币补贴难以长期固化留存。
+  - 因果增量成交额 **`+$15.93B`**（**`+116.1%`, `p = 0.0027`**），每 `$1` 补贴撬动 **`$986.2`** 增量成交额；
+  - 因果增量手续费 **`+$11.82M`**（**`+94.7%`, `p = 0.0121`**），**直接手续费 ROI = `73.2%`**（含生态拨款 1,200 万 ARB 口径为 `61.0%`）。
+- **雇佣兵流动性衰减**：激励结束后，成交额 DiD 提升迅速回落（冷却期 `+39.3%, p = 0.196` → 停发后回归基准），实证说明纯代币补贴难以长期固化留存。
 
 ### 4. 反薅羊毛与返佣漏洞量化（[ANTI_SYBIL_LEAKAGE_REPORT.md](reports/ANTI_SYBIL_LEAKAGE_REPORT.md)）
 - **零误伤确凿自推（`trader == affiliate`）**：仅 **`59` 个地址（占交易者 `2.01%`）** 就套取了 **`$133,985.77`**，占全部返佣与折扣支出的 **`25.00%`**（头号自推账号 `Tarantel0815` 单户 6 个月套走 `$66.16K`）。

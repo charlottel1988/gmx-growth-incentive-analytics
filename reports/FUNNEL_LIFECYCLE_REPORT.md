@@ -6,18 +6,18 @@
 
 | Funnel Step | Numerator / Denominator | Rate | Wilson 95% CI |
 | --- | ---: | ---: | --- |
-| 1. Referral Code Bound (Top of Funnel) | `113,073` | `100.00%` | — |
-| 2. Bound → First Referred Trade | `1,775 / 113,073` | **`1.57%`** | `[1.50%, 1.64%]` |
-| 3. D7 Rolling Repeat (of Converted, Calibrated) | `1,052 / 1,709` | **`61.56%`** | `[59.23%, 63.83%]` |
-| 4. D30 Retention (Days 8–30, Calibrated) | `716 / 1,436` | **`49.86%`** | `[47.28%, 52.44%]` |
+| 1. Referral Code Bound (Top of Funnel) | `112,985` | `100.00%` | — |
+| 2. Bound → First Referred Trade | `2,094 / 112,985` | **`1.85%`** | `[1.78%, 1.93%]` |
+| 3. D7 Rolling Repeat (of Converted, Calibrated) | `1,265 / 2,025` | **`62.47%`** | `[60.34%, 64.55%]` |
+| 4. D30 Retention (Days 8–30, Calibrated) | `929 / 1,723` | **`53.92%`** | `[51.56%, 56.26%]` |
 
 ## 2. Funnel Quality by Acquisition Source
 
 | Acquisition Source | Bound Traders | Converted | Conv Rate | D7 Repeat | D30 Retained | 6M Volume ($M) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| External Affiliate / KOL | 1,931 | 1,438 | 74.47% | 64.1% | 50.5% | $6,827.22M |
-| Official GMX Direct Code | 111,093 | 311 | 0.28% | 47.8% | 43.6% | $3,429.12M |
-| Self-Bound Referral | 49 | 26 | 53.06% | 84.6% | 75.0% | $2,350.67M |
+| External Affiliate / KOL | 1,588 | 1,369 | 86.21% | 63.3% | 49.1% | $1,792.31M |
+| Official GMX Protocol Code | 111,364 | 698 | 0.63% | 59.9% | 62.2% | $4,181.98M |
+| Self-Bound Referral | 33 | 27 | 81.82% | 85.2% | 76.0% | $372.47M |
 
 ## 3. Trader Lifecycle Segmentation & Operational Playbook (as of `2026-11-30`)
 

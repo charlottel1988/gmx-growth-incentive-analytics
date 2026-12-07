@@ -124,8 +124,8 @@ def run() -> dict:
 
     df["date_utc"] = pd.to_datetime(df["date_utc"])
 
-    # Focus causal analysis window: 2023-08-01 to 2024-12-31 (clean Pre-STIP -> STIP -> Cooldown -> LTIPP -> Post)
-    df_did = df[(df["date_utc"] >= "2023-08-01") & (df["date_utc"] <= "2024-12-31")].copy()
+    # Focus causal analysis window: 2023-08-15 (post-launch stabilization) to 2024-12-31
+    df_did = df[(df["date_utc"] >= "2023-08-15") & (df["date_utc"] <= "2024-12-31")].copy()
 
     # Parallel trends check
     pt_vol = parallel_trends_test(df_did, "total_volume_usd")
@@ -229,9 +229,9 @@ def run() -> dict:
     md = [
         "# Incentive Program Causal Evaluation & ROI Report (`INCENTIVE_DID_ROI_REPORT.md`)",
         "",
-        "> **Natural Experiment Design**: Compares **GMX v2 Arbitrum** (treated with 12M ARB Arbitrum STIP grant starting `2023-11-08` and Summer 2024 STIP-Bridge/LTIPP) against **GMX v2 Avalanche** (identical protocol mechanics & UI, **0 ARB** incentives) on 100% real daily on-chain volume and fee data (`2023-08-01` to `2024-12-31`), valued using real Binance `ARBUSDT` daily closing prices.",
+        "> **Natural Experiment Design**: Compares **GMX v2 Arbitrum** (treated with 12M ARB Arbitrum STIP grant starting `2023-11-08` and Summer 2024 STIP-Bridge/LTIPP) against **GMX v2 Avalanche** (identical protocol mechanics & UI, **0 ARB** incentives) on 100% real daily on-chain volume and fee data (`2023-08-15` to `2024-12-31`, excluding the Aug 1–14 initial launch ramp where min daily volume was `$2.2K`), valued using real Binance `ARBUSDT` daily closing prices.",
         "",
-        "## 1. Parallel-Trends Pre-Test (`2023-08-01` to `2023-11-07`)",
+        "## 1. Parallel-Trends Pre-Test (`2023-08-15` to `2023-11-07`, 85 Pre-Treatment Days)",
         "",
         "| Outcome (`log1p`) | Pre-Period Differential Trend (`t × treat`) | HAC p-value | Parallel Trends Plausible? |",
         "| --- | ---: | ---: | --- |",

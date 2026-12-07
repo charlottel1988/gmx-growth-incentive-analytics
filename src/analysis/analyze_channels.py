@@ -212,6 +212,8 @@ def run() -> dict:
 
     md += [
         "",
+        "> **Attribution Boundary Note**: On-chain `affiliateReferralTradeStatsByHours` records exact historical affiliate volume & rebates (`$8,995.16M` / `$244,970.20`, reconciling to `$0.00` with `traderReferralTradeStatsByHours`), whereas `traderReferrals` only exposes each trader's **latest** bound affiliate. Consequently, `165` affiliates (`4.8%` of volume, including Rank #5) show `0` *current* mapped traders because their historical traders later switched to another code (often GMX official discount codes). Similarly, `SELF_REFERRAL_ONLY` (`46` affiliates) counts affiliates whose sole mapped trader is themselves; an additional `13` self-referring addresses also referred external traders (total `59` exact self-referrals in `ANTI_SYBIL_LEAKAGE_REPORT.md`).",
+        "",
         "![Channel Quality](figures/fig01_channel_quality.png)",
     ]
     (REPORT_DIR / "CHANNEL_PERFORMANCE_REPORT.md").write_text("\n".join(md) + "\n", encoding="utf-8")

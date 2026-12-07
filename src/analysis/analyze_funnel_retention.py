@@ -87,16 +87,8 @@ def run() -> dict:
     n_d30_ret = int(df_f.loc[d30_mask, "retained_d30"].sum())
     p_d30, ci_d30_lo, ci_d30_hi = wilson_ci(n_d30_ret, n_d30_elig)
 
-    # Channel source comparison: Official GMX Direct Discount vs External Affiliate vs Self-Bound
-    def classify_source(row):
-        code = str(row["referral_code_decoded"] or "").upper()
-        if row["is_self_bound"]:
-            return "Self-Bound Referral"
-        if "DIRECT_GMX" in code or "GMX" == code:
-            return "Official GMX Direct Code"
-        return "External Affiliate / KOL"
-
-    df_f["source_type"] = df_f.apply(classify_source, axis=1)
+    # Channel source comparison using warehouse-normalized acquisition_source
+    df_f["source_type"] = df_f["acquisition_source"]
     df_src = df_f.groupby("source_type").agg(
         bound=("trader", "count"),
         converted=("converted_to_trade", "sum"),

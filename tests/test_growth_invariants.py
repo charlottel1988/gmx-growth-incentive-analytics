@@ -59,6 +59,27 @@ def test_self_referral_flag_is_deterministic(con):
     assert bad == 0
 
 
+def test_acquisition_funnel_one_row_per_unique_trader(con):
+    total, uniq = con.execute("SELECT COUNT(*), COUNT(DISTINCT trader) FROM ads_acquisition_funnel").fetchone()
+    assert total == uniq
+
+
+def test_acquisition_funnel_volume_bounded_by_total_volume(con):
+    f_vol = con.execute("SELECT SUM(total_volume_usd) FROM ads_acquisition_funnel").fetchone()[0]
+    t_vol = con.execute("SELECT SUM(volume_usd) FROM dwd_trader_hourly").fetchone()[0]
+    assert f_vol <= t_vol + 1e-2
+
+
+def test_tier_labels_no_collision(con):
+    collisions = con.execute("""
+        SELECT tier_label, COUNT(DISTINCT tier_id) AS n_ids
+        FROM dwd_referrer_tiers
+        GROUP BY 1
+        HAVING COUNT(DISTINCT tier_id) > 1
+    """).fetchall()
+    assert len(collisions) == 0
+
+
 def test_excel_and_tableau_artifacts_exist():
     assert (ROOT / "reports" / "weekly_ops_report_2026-11.xlsx").exists()
     for fname in [
