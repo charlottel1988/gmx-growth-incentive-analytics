@@ -8,7 +8,7 @@ All 5 BI-ready wide tables in `data/tableau_exports/` are generated directly fro
 | `tableau_channel_performance.csv` | **2. Affiliate Channel Quality** | Pareto bar+line chart of Top Affiliates, Scatter plot (`active_referred_traders` vs `total_volume_usd`, colored by `channel_segment`), `tier_label` filter |
 | `tableau_funnel_monthly.csv` | **3. Acquisition Funnel & Retention** | Monthly cohort lines (`Bind -> Trade Conv %`, `D7 Repeat %`, `D30 Retained %`) split by `source_type` |
 | `tableau_trader_lifecycle.csv` | **4. Lifecycle & Value Share** | Side-by-side bar comparing `% of Traders` vs `% of 6M Volume` across the 5 lifecycle stages |
-| `tableau_sybil_summary.csv` | **5. Anti-Sybil Subsidy Leakage** | Horizontal bar of total referral payout ($K) by `risk_flag` highlighting `SELF_REFERRAL_EXACT` & 1-to-1 proxy whales |
+| `tableau_sybil_summary.csv` | **5. Risk-Signal Associated Payout** | Horizontal bar of total referral payout ($K) by `risk_flag` highlighting `SELF_REFERRAL_SAME_ADDRESS`, `MANUAL_REVIEW_*` & `NO_RULE_HIT` |
 
 ### 3-Minute Publish Steps
 1. Open [Tableau Public](https://public.tableau.com/) → **Create** → **Web Authoring** (or Tableau Public Desktop).

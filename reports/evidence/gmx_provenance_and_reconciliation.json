@@ -1,0 +1,130 @@
+{
+  "ingested_at_utc": "2026-12-07T14:37:46.159201+00:00",
+  "subsquid_indexed_height_at_audit": 531326807,
+  "endpoints": {
+    "arbitrum": "https://gmx.squids.live/gmx-synthetics-arbitrum:prod/api/graphql",
+    "avalanche": "https://gmx.squids.live/gmx-synthetics-avalanche:prod/api/graphql",
+    "arb_price": "data-api.binance.vision"
+  },
+  "raw_parquet_sha256_manifest": [
+    {
+      "file": "arb_affiliate_hourly.parquet",
+      "bytes": 1556731,
+      "sha256": "b4970a2f0dd1d4d0f68c3bdc05c0e1574cae66ec734d115ae9c6fa5dbf3ebb6f"
+    },
+    {
+      "file": "arb_affiliate_trader_hourly.parquet",
+      "bytes": 1155610,
+      "sha256": "cf0432058a5748ce6ef3103a6a3b3a3fe9665fb2f918319c31be67c64fb4776a"
+    },
+    {
+      "file": "arb_first_referrals.parquet",
+      "bytes": 9921051,
+      "sha256": "20144040a147e533c48f081150ea905f385e9b3520e94aeb4ca57aef60b4149c"
+    },
+    {
+      "file": "arb_price_daily.parquet",
+      "bytes": 8769,
+      "sha256": "db8a7ffb877eb80444e2966914779eec37d4e85fece42977b63b9035b92b1306"
+    },
+    {
+      "file": "arb_protocol_daily.parquet",
+      "bytes": 148341,
+      "sha256": "e82abb0976e9941accfa2dc9c38128d47296fdb6c2df5deb11ef1447d372a877"
+    },
+    {
+      "file": "arb_referral_code_owners.parquet",
+      "bytes": 19479,
+      "sha256": "e0ec07d40c6ff407e818b2221802d5b9184974e2296bdbe0cbfdf20bdb17561a"
+    },
+    {
+      "file": "arb_referrer_tiers.parquet",
+      "bytes": 12340,
+      "sha256": "fd4f0deb19f41a26cc055f02f12140843323232093842457b84bb15da54d14e9"
+    },
+    {
+      "file": "arb_trader_hourly.parquet",
+      "bytes": 5539971,
+      "sha256": "4865dc99e8ce9de440dc2c203dc0a4f1eadab7603f2a8062db0e63af0eb38e52"
+    },
+    {
+      "file": "arb_trader_referrals.parquet",
+      "bytes": 169578,
+      "sha256": "d681220474811bb6ac753e66027ce0580856c02a4b32f648d3bad61279d1a0b5"
+    },
+    {
+      "file": "avax_protocol_daily.parquet",
+      "bytes": 146471,
+      "sha256": "0847fb40375390ea27c59ae7116a7962ccaba05fbd1da04c569fa32219d03774"
+    }
+  ],
+  "duplicate_id_checks": {
+    "ods_affiliate_hourly": {
+      "rows": 55255,
+      "distinct_id": 55255,
+      "duplicates": 0
+    },
+    "ods_trader_hourly": {
+      "rows": 152991,
+      "distinct_id": 152991,
+      "duplicates": 0
+    },
+    "ods_first_referrals": {
+      "rows": 113073,
+      "distinct_id": 113073,
+      "duplicates": 0
+    },
+    "ods_affiliate_trader_hourly": {
+      "rows": 36763,
+      "distinct_id": 36763,
+      "duplicates": 0
+    }
+  },
+  "protocol_daily_completeness": {
+    "arbitrum": {
+      "min_date": "2023-08-01",
+      "max_date": "2026-12-06",
+      "present_days": 1224,
+      "expected_days": 1224,
+      "missing_days": 0
+    },
+    "avalanche": {
+      "min_date": "2023-08-01",
+      "max_date": "2026-12-06",
+      "present_days": 1224,
+      "expected_days": 1224,
+      "missing_days": 0
+    }
+  },
+  "raw_graphql_sample_affiliate_hourly": {
+    "id": "0x31e3d9D0437B89A4338698033b75d7006D6Ac3F2:1796706000",
+    "affiliate": "0x31e3d9D0437B89A4338698033b75d7006D6Ac3F2",
+    "timestamp": 1796706000,
+    "volumeUsd": "44608008322515420817214924672000000",
+    "tradesCount": 1,
+    "rebatesUsd": "0"
+  },
+  "independent_arbitrum_rpc_tx_reconciliation": [
+    {
+      "tx_hash": "0x62dc41943a781b5c0945018c29c9dcf6ada113bfc39e64650cc3394b27af1a79",
+      "subsquid_block": 531267865,
+      "arb_rpc_block": 531267865,
+      "arb_rpc_status": 1,
+      "block_exact_match": true
+    },
+    {
+      "tx_hash": "0x84da6b49d3612a53f77acfb76992b8341bef7da74c3c53c120cb9910c4f78872",
+      "subsquid_block": 531251302,
+      "arb_rpc_block": 531251302,
+      "arb_rpc_status": 1,
+      "block_exact_match": true
+    },
+    {
+      "tx_hash": "0xae394f076b0ad895be3518ebddedf0caa60d63959aed56fbe64bf24ab506a96b",
+      "subsquid_block": 531249220,
+      "arb_rpc_block": 531249220,
+      "arb_rpc_status": 1,
+      "block_exact_match": true
+    }
+  ]
+}

@@ -274,40 +274,68 @@ def build_warehouse() -> dict:
     ORDER BY a.total_volume_usd DESC;
     """)
 
-    # ADS 2: Acquisition Funnel & Cohort Retention (1 row per unique bound trader; strictly post-bind volume only)
+    # ADS 2: Acquisition Funnel & Cohort Retention (1 row per unique bound trader;
+    # timestamp-level comparison with explicit same-hour ambiguity & fixed D7/D30 bind conversion)
     con.execute("""
     CREATE TABLE ads_acquisition_funnel AS
-    WITH trader_post_bind AS (
+    WITH base_binds AS (
+        SELECT
+            *,
+            CAST(FLOOR(bind_ts / 3600.0) * 3600 AS BIGINT) AS bind_hour_ts
+        FROM dwd_first_referrals
+    ),
+    -- Strictly post-bind hour (t.timestamp > bind_ts)
+    strict_post AS (
+        SELECT
+            f.trader,
+            MIN(t.date_utc) AS first_trade_date_strict,
+            MIN(t.timestamp) AS first_trade_ts_strict,
+            COUNT(DISTINCT t.date_utc) AS active_days_strict,
+            SUM(t.volume_usd) AS volume_usd_strict
+        FROM base_binds f
+        JOIN dwd_trader_hourly t
+          ON f.trader = t.trader AND t.timestamp > f.bind_ts
+        GROUP BY f.trader
+    ),
+    -- Inclusive post-bind (t.timestamp >= bind_hour_ts, includes same-hour ambiguous bucket)
+    incl_post AS (
         SELECT
             f.trader,
             MIN(t.date_utc) AS first_trade_date,
+            MIN(t.timestamp) AS first_trade_ts,
             MAX(t.date_utc) AS last_trade_date,
             COUNT(DISTINCT t.date_utc) AS active_trade_days,
             SUM(t.volume_usd) AS total_volume_usd,
             SUM(t.discounts_usd) AS total_discounts_usd,
-            SUM(t.affiliate_rewards_usd) AS total_affiliate_rewards_usd
-        FROM dwd_first_referrals f
+            SUM(t.affiliate_rewards_usd) AS total_affiliate_rewards_usd,
+            MAX(CASE WHEN t.timestamp = f.bind_hour_ts THEN 1 ELSE 0 END) AS has_same_hour_ambiguous_trade
+        FROM base_binds f
         JOIN dwd_trader_hourly t
-          ON f.trader = t.trader AND t.date_utc >= f.bind_date_utc
+          ON f.trader = t.trader AND t.timestamp >= f.bind_hour_ts
         GROUP BY f.trader
     ),
-    trader_pre_bind AS (
+    -- Strictly pre-bind hour (t.timestamp < bind_hour_ts) -> existing trader binding a new code
+    pre_bind AS (
         SELECT DISTINCT f.trader
-        FROM dwd_first_referrals f
+        FROM base_binds f
         JOIN dwd_trader_hourly t
-          ON f.trader = t.trader AND t.date_utc < f.bind_date_utc
+          ON f.trader = t.trader AND t.timestamp < f.bind_hour_ts
     ),
+    -- Retention computed relative to first_trade_date (both exact day +7/+30 AND interval repeat)
     trader_retention AS (
         SELECT
             t.trader,
-            MAX(CASE WHEN t.date_utc BETWEEN a.first_trade_date + INTERVAL 1 DAY AND a.first_trade_date + INTERVAL 7 DAY THEN 1 ELSE 0 END) AS has_d7_repeat,
-            MAX(CASE WHEN t.date_utc BETWEEN a.first_trade_date + INTERVAL 8 DAY AND a.first_trade_date + INTERVAL 30 DAY THEN 1 ELSE 0 END) AS has_d30_repeat
+            MAX(CASE WHEN t.date_utc = a.first_trade_date + INTERVAL 7 DAY THEN 1 ELSE 0 END) AS exact_d7,
+            MAX(CASE WHEN t.date_utc = a.first_trade_date + INTERVAL 30 DAY THEN 1 ELSE 0 END) AS exact_d30,
+            MAX(CASE WHEN t.date_utc BETWEEN a.first_trade_date + INTERVAL 1 DAY AND a.first_trade_date + INTERVAL 7 DAY THEN 1 ELSE 0 END) AS roll_d1_d7,
+            MAX(CASE WHEN t.date_utc BETWEEN a.first_trade_date + INTERVAL 8 DAY AND a.first_trade_date + INTERVAL 30 DAY THEN 1 ELSE 0 END) AS roll_d8_d30
         FROM (SELECT DISTINCT trader, date_utc FROM dwd_trader_hourly) t
-        JOIN trader_post_bind a ON t.trader = a.trader
+        JOIN incl_post a ON t.trader = a.trader
         GROUP BY t.trader
     )
     SELECT
         f.trader,
+        f.bind_ts,
         f.bind_date_utc,
         f.bind_month_utc,
         f.referral_code_decoded,
@@ -317,33 +345,41 @@ def build_warehouse() -> dict:
             WHEN f.is_self_bound THEN 'Self-Bound Referral'
             WHEN UPPER(COALESCE(f.referral_code_decoded, '')) LIKE '%DIRECT_GMX%'
               OR UPPER(COALESCE(f.referral_code_decoded, '')) LIKE '%EARNED_TRADER_DISCOUNT%' THEN 'Official GMX Protocol Code'
+            WHEN f.code_owner_affiliate IS NULL OR TRIM(COALESCE(f.referral_code_decoded, '')) = '' THEN 'UNKNOWN'
             ELSE 'External Affiliate / KOL'
         END AS acquisition_source,
         CASE WHEN pre.trader IS NOT NULL THEN TRUE ELSE FALSE END AS had_pre_bind_trades,
+        COALESCE(a.has_same_hour_ambiguous_trade, 0) AS has_same_hour_ambiguous_trade,
         CASE WHEN a.first_trade_date IS NOT NULL THEN 1 ELSE 0 END AS converted_to_trade,
+        CASE WHEN sp.first_trade_date_strict IS NOT NULL THEN 1 ELSE 0 END AS converted_strict_post_hour,
+        -- Fixed-window bind-to-trade conversion (right-censoring calibrated)
+        CASE
+            WHEN f.bind_date_utc > DATE '2026-11-23' THEN NULL
+            WHEN a.first_trade_date IS NOT NULL AND a.first_trade_date <= f.bind_date_utc + INTERVAL 7 DAY THEN 1
+            ELSE 0
+        END AS converted_within_d7_of_bind,
+        CASE
+            WHEN f.bind_date_utc > DATE '2026-10-31' THEN NULL
+            WHEN a.first_trade_date IS NOT NULL AND a.first_trade_date <= f.bind_date_utc + INTERVAL 30 DAY THEN 1
+            ELSE 0
+        END AS converted_within_d30_of_bind,
         a.first_trade_date,
-        CASE
-            WHEN a.first_trade_date IS NOT NULL
-            THEN DATE_DIFF('day', f.bind_date_utc, a.first_trade_date)
-            ELSE NULL
-        END AS days_to_first_trade,
-        CASE
-            WHEN a.first_trade_date IS NULL THEN NULL
-            WHEN a.first_trade_date > DATE '2026-11-23' THEN NULL
-            ELSE COALESCE(r.has_d7_repeat, 0)
-        END AS retained_d7,
-        CASE
-            WHEN a.first_trade_date IS NULL THEN NULL
-            WHEN a.first_trade_date > DATE '2026-10-31' THEN NULL
-            ELSE COALESCE(r.has_d30_repeat, 0)
-        END AS retained_d30,
+        CASE WHEN a.first_trade_date IS NOT NULL THEN DATE_DIFF('day', f.bind_date_utc, a.first_trade_date) ELSE NULL END AS days_to_first_trade,
+        -- Exact D7 / D30 retention (right-censoring calibrated)
+        CASE WHEN a.first_trade_date IS NULL OR a.first_trade_date > DATE '2026-11-23' THEN NULL ELSE COALESCE(r.exact_d7, 0) END AS exact_d7_retained,
+        CASE WHEN a.first_trade_date IS NULL OR a.first_trade_date > DATE '2026-10-31' THEN NULL ELSE COALESCE(r.exact_d30, 0) END AS exact_d30_retained,
+        -- Rolling interval repeat rates (right-censoring calibrated)
+        CASE WHEN a.first_trade_date IS NULL OR a.first_trade_date > DATE '2026-11-23' THEN NULL ELSE COALESCE(r.roll_d1_d7, 0) END AS retained_d7,
+        CASE WHEN a.first_trade_date IS NULL OR a.first_trade_date > DATE '2026-10-31' THEN NULL ELSE COALESCE(r.roll_d8_d30, 0) END AS retained_d30,
         COALESCE(a.active_trade_days, 0) AS active_trade_days,
         COALESCE(a.total_volume_usd, 0.0) AS total_volume_usd,
+        COALESCE(sp.volume_usd_strict, 0.0) AS strict_post_bind_volume_usd,
         COALESCE(a.total_discounts_usd, 0.0) AS total_discounts_usd,
         COALESCE(a.total_affiliate_rewards_usd, 0.0) AS total_affiliate_rewards_usd
-    FROM dwd_first_referrals f
-    LEFT JOIN trader_post_bind a ON f.trader = a.trader
-    LEFT JOIN trader_pre_bind pre ON f.trader = pre.trader
+    FROM base_binds f
+    LEFT JOIN incl_post a ON f.trader = a.trader
+    LEFT JOIN strict_post sp ON f.trader = sp.trader
+    LEFT JOIN pre_bind pre ON f.trader = pre.trader
     LEFT JOIN trader_retention r ON f.trader = r.trader;
     """)
 
@@ -413,11 +449,11 @@ def build_warehouse() -> dict:
         c.affiliate_unique_traders,
         t.volume_usd / NULLIF(c.affiliate_mapped_volume_usd, 0) AS share_of_affiliate_volume,
         CASE
-            WHEN t.is_self_referral THEN 'SELF_REFERRAL_EXACT'
-            WHEN c.affiliate_unique_traders = 1 AND t.volume_usd >= 100000 THEN 'DEDICATED_1TO1_PROXY_WHALE'
-            WHEN c.affiliate_unique_traders <= 2 AND (t.volume_usd / NULLIF(c.affiliate_mapped_volume_usd, 0)) >= 0.95 AND t.volume_usd >= 100000 THEN 'CAPTIVE_AFFILIATE_CONCENTRATED'
-            WHEN t.active_days <= 2 AND t.volume_usd >= 500000 AND t.max_hour_volume_share >= 0.60 THEN 'BURST_WASH_SUSPECT'
-            ELSE 'CLEAN_ORGANIC'
+            WHEN t.is_self_referral THEN 'SELF_REFERRAL_SAME_ADDRESS'
+            WHEN c.affiliate_unique_traders = 1 AND t.volume_usd >= 100000 THEN 'MANUAL_REVIEW_1TO1_PROXY'
+            WHEN c.affiliate_unique_traders <= 2 AND (t.volume_usd / NULLIF(c.affiliate_mapped_volume_usd, 0)) >= 0.95 AND t.volume_usd >= 100000 THEN 'MANUAL_REVIEW_CAPTIVE_AFFILIATE'
+            WHEN t.active_days <= 2 AND t.volume_usd >= 500000 AND t.max_hour_volume_share >= 0.60 THEN 'MANUAL_REVIEW_BURST_VOLUME'
+            ELSE 'NO_RULE_HIT'
         END AS risk_flag
     FROM trader_stats t
     LEFT JOIN aff_trader_counts c ON t.affiliate = c.affiliate;
