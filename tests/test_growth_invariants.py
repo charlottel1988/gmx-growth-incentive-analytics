@@ -53,10 +53,15 @@ def test_right_censoring_calibration_on_retention(con):
 def test_self_referral_flag_is_deterministic(con):
     bad = con.execute("""
         SELECT COUNT(*) FROM ads_sybil_audit
-        WHERE (trader = affiliate AND risk_flag != 'SELF_REFERRAL_EXACT')
-           OR (trader != affiliate AND risk_flag = 'SELF_REFERRAL_EXACT')
+        WHERE (trader = affiliate AND risk_flag != 'SELF_REFERRAL_SAME_ADDRESS')
+           OR (trader != affiliate AND risk_flag = 'SELF_REFERRAL_SAME_ADDRESS')
     """).fetchone()[0]
     assert bad == 0
+
+
+def test_no_clean_organic_label_remaining(con):
+    cnt = con.execute("SELECT COUNT(*) FROM ads_sybil_audit WHERE risk_flag = 'CLEAN_ORGANIC'").fetchone()[0]
+    assert cnt == 0
 
 
 def test_acquisition_funnel_one_row_per_unique_trader(con):

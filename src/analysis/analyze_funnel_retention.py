@@ -1,9 +1,11 @@
 """
-Module 2: Acquisition Funnel, Cohort Retention (Wilson 95% CI) & Trader Lifecycle Segmentation.
-- Funnel: Referral Code Bound -> First Trade -> D7 Repeat -> D30 Retention
-- Strictly calibrated denominators (D7 excludes binds after 2026-11-23; D30 excludes after 2026-10-31)
-- Compares organic partner codes vs. self-bound codes vs. GMX official direct discount codes
-- 5-stage Trader Lifecycle (NEW / GROWING / MATURE_CORE / DORMANT_AT_RISK / CHURNED) as of 2026-11-30
+Module 2 (Audit-Hardened): Acquisition Funnel, Exact vs. Interval Retention & Lifecycle.
+- Uses bind timestamp (`bind_ts`) vs hourly trade buckets; explicitly flags `same_hour_ambiguous`
+  trades and reports Strict (> bind hour) vs Inclusive (>= bind hour) sensitivity.
+- Reports fixed-window bind-to-trade conversion (D7 / D30, right-censoring calibrated).
+- Separates New-to-Window Addresses vs Existing Traders Binding a New Code (`had_pre_bind_trades`).
+- Reports BOTH Exact Day (+7 / +30) Retention and Interval Repeat Rates (D1–7 / D8–30)
+  with explicit valid denominators and Wilson 95% CIs.
 """
 
 from __future__ import annotations
@@ -38,7 +40,6 @@ def wilson_ci(k: int, n: int, z: float = 1.959964) -> tuple[float, float, float]
 
 def run() -> dict:
     con = duckdb.connect(str(DB_PATH), read_only=True)
-
     df_f = con.execute("SELECT * FROM ads_acquisition_funnel").df()
     df_lc = con.execute("""
         SELECT
@@ -46,109 +47,123 @@ def run() -> dict:
             COUNT(*) AS trader_count,
             SUM(total_volume_usd) AS volume_usd,
             SUM(vol_last_30d_usd) AS vol_30d_usd,
-            SUM(total_discounts_usd + total_affiliate_rewards_usd) AS total_payout_usd,
-            MEDIAN(active_days) AS median_active_days,
-            MEDIAN(total_volume_usd) AS median_volume_usd
+            MEDIAN(active_days) AS median_active_days
         FROM ads_trader_lifecycle
         GROUP BY 1
         ORDER BY volume_usd DESC
     """).df()
-
-    df_monthly_f = con.execute("""
-        SELECT
-            CAST(bind_month_utc AS VARCHAR) AS bind_month,
-            COUNT(*) AS bound_traders,
-            SUM(converted_to_trade) AS converted_traders,
-            AVG(converted_to_trade) AS conv_rate,
-            COUNT(retained_d7) AS d7_eligible,
-            SUM(COALESCE(retained_d7, 0)) AS d7_retained,
-            COUNT(retained_d30) AS d30_eligible,
-            SUM(COALESCE(retained_d30, 0)) AS d30_retained,
-            SUM(total_volume_usd) AS cohort_volume_usd
-        FROM ads_acquisition_funnel
-        GROUP BY 1
-        ORDER BY 1
-    """).df()
-
     con.close()
 
-    # Overall funnel (using binds <= 2026-10-31 for fair >=30d conversion window, plus full 6M)
-    n_bound_all = len(df_f)
-    n_conv_all = int(df_f["converted_to_trade"].sum())
-    p_conv, ci_conv_lo, ci_conv_hi = wilson_ci(n_conv_all, n_bound_all)
+    n_bound = len(df_f)
+    n_pre_bind = int(df_f["had_pre_bind_trades"].sum())
+    n_ambig = int(df_f["has_same_hour_ambiguous_trade"].sum())
 
-    d7_mask = df_f["retained_d7"].notna()
-    n_d7_elig = int(d7_mask.sum())
-    n_d7_ret = int(df_f.loc[d7_mask, "retained_d7"].sum())
-    p_d7, ci_d7_lo, ci_d7_hi = wilson_ci(n_d7_ret, n_d7_elig)
+    # Strictly new-to-window binds (no pre-bind trades in window)
+    df_new = df_f[~df_f["had_pre_bind_trades"]].copy()
 
-    d30_mask = df_f["retained_d30"].notna()
-    n_d30_elig = int(d30_mask.sum())
-    n_d30_ret = int(df_f.loc[d30_mask, "retained_d30"].sum())
-    p_d30, ci_d30_lo, ci_d30_hi = wilson_ci(n_d30_ret, n_d30_elig)
+    # Source summary (all unique binds + strict-vs-inclusive sensitivity + fixed D7/D30 bind conv)
+    def summarize_group(g: pd.DataFrame) -> dict:
+        nb = len(g)
+        nc_incl = int(g["converted_to_trade"].sum())
+        nc_strict = int(g["converted_strict_post_hour"].sum())
+        n_amb = int(g["has_same_hour_ambiguous_trade"].sum())
 
-    # Channel source comparison using warehouse-normalized acquisition_source
-    df_f["source_type"] = df_f["acquisition_source"]
-    df_src = df_f.groupby("source_type").agg(
-        bound=("trader", "count"),
-        converted=("converted_to_trade", "sum"),
-        d7_elig=("retained_d7", lambda s: s.notna().sum()),
-        d7_ret=("retained_d7", lambda s: s.fillna(0).sum()),
-        d30_elig=("retained_d30", lambda s: s.notna().sum()),
-        d30_ret=("retained_d30", lambda s: s.fillna(0).sum()),
-        volume_usd=("total_volume_usd", "sum"),
-    ).reset_index()
-    df_src["conv_rate"] = df_src["converted"] / df_src["bound"]
-    df_src["d7_rate"] = df_src["d7_ret"] / df_src["d7_elig"].replace(0, np.nan)
-    df_src["d30_rate"] = df_src["d30_ret"] / df_src["d30_elig"].replace(0, np.nan)
+        d7b_m = g["converted_within_d7_of_bind"].notna()
+        d30b_m = g["converted_within_d30_of_bind"].notna()
+        d7b_k, d7b_n = int(g.loc[d7b_m, "converted_within_d7_of_bind"].sum()), int(d7b_m.sum())
+        d30b_k, d30b_n = int(g.loc[d30b_m, "converted_within_d30_of_bind"].sum()), int(d30b_m.sum())
 
-    # Chart 2: 2x2 Funnel & Lifecycle Dashboard
+        ed7_m = g["exact_d7_retained"].notna()
+        ed30_m = g["exact_d30_retained"].notna()
+        rd7_m = g["retained_d7"].notna()
+        rd30_m = g["retained_d30"].notna()
+
+        return {
+            "bound": nb,
+            "new_only": int((~g["had_pre_bind_trades"]).sum()),
+            "pre_bind_existing": int(g["had_pre_bind_trades"].sum()),
+            "ambig_same_hour": n_amb,
+            "conv_incl": nc_incl,
+            "conv_strict": nc_strict,
+            "d7_bind_k": d7b_k, "d7_bind_n": d7b_n,
+            "d30_bind_k": d30b_k, "d30_bind_n": d30b_n,
+            "exact_d7_k": int(g.loc[ed7_m, "exact_d7_retained"].sum()), "exact_d7_n": int(ed7_m.sum()),
+            "exact_d30_k": int(g.loc[ed30_m, "exact_d30_retained"].sum()), "exact_d30_n": int(ed30_m.sum()),
+            "roll_d7_k": int(g.loc[rd7_m, "retained_d7"].sum()), "roll_d7_n": int(rd7_m.sum()),
+            "roll_d30_k": int(g.loc[rd30_m, "retained_d30"].sum()), "roll_d30_n": int(rd30_m.sum()),
+            "vol_incl_usd": float(g["total_volume_usd"].sum()),
+            "vol_strict_usd": float(g["strict_post_bind_volume_usd"].sum()),
+        }
+
+    overall = summarize_group(df_f)
+    new_only_overall = summarize_group(df_new)
+    src_rows = []
+    for src, grp in df_f.groupby("acquisition_source"):
+        s = summarize_group(grp)
+        s["source"] = src
+        src_rows.append(s)
+    df_src = pd.DataFrame(src_rows).sort_values("bound", ascending=False)
+
+    # Also compute External Affiliate / KOL strictly on new-to-window addresses
+    ext_new = summarize_group(df_new[df_new["acquisition_source"] == "External Affiliate / KOL"])
+
+    # Chart 2: Funnel, Sensitivity & Lifecycle
     fig, axes = plt.subplots(2, 2, figsize=(14, 9.5))
-    fig.suptitle("GMX v2 Arbitrum — Acquisition Funnel, Retention & Trader Lifecycle (2026-06 to 2026-11)", fontsize=13, fontweight="bold")
+    fig.suptitle("GMX v2 Arbitrum — Timestamp-Calibrated Acquisition Funnel & Lifecycle (2026-06 to 2026-11)", fontsize=13, fontweight="bold")
 
-    # Panel 1: Overall Funnel Step Conversion
+    # Panel 1: External Affiliate / KOL Conversion Sensitivity (Inclusive vs Strict vs D7/D30 Fixed Bind)
     ax = axes[0, 0]
-    stages = ["1. Code Bound\n(100%)", f"2. First Trade\n({p_conv*100:.1f}%)", f"3. D7 Repeat*\n({p_d7*100:.1f}% of conv)", f"4. D30 Retained*\n({p_d30*100:.1f}% of conv)"]
-    vals = [100.0, p_conv * 100, p_conv * p_d7 * 100, p_conv * p_d30 * 100]
-    bars = ax.barh(stages[::-1], vals[::-1], color=["#8b5cf6", "#06b6d4", "#3b82f6", "#1e3a8a"], alpha=0.88)
-    ax.set_xlabel("Share of Bound Cohort (%)")
-    ax.set_title("End-to-End Referral Acquisition Funnel")
+    ext_row = df_src[df_src["source"] == "External Affiliate / KOL"].iloc[0]
+    labels = ["Inclusive\n(>=Bind Hr)", "Strict\n(>Bind Hr)", "Fixed D7\nfrom Bind", "Fixed D30\nfrom Bind", "New-Addr Only\n(Strict)"]
+    vals = [
+        ext_row["conv_incl"] / ext_row["bound"] * 100,
+        ext_row["conv_strict"] / ext_row["bound"] * 100,
+        ext_row["d7_bind_k"] / max(1, ext_row["d7_bind_n"]) * 100,
+        ext_row["d30_bind_k"] / max(1, ext_row["d30_bind_n"]) * 100,
+        ext_new["conv_strict"] / max(1, ext_new["bound"]) * 100,
+    ]
+    bars = ax.bar(labels, vals, color=["#2563eb", "#0ea5e9", "#16a34a", "#10b981", "#6366f1"], alpha=0.88)
+    ax.set_ylabel("Bind → Trade Conversion (%)")
+    ax.set_title("External Affiliate / KOL Conversion Sensitivity")
     for b in bars:
-        w = b.get_width()
-        ax.text(w + 1, b.get_y() + b.get_height() / 2, f"{w:.1f}%", va="center", fontsize=9, fontweight="bold")
-    ax.set_xlim(0, 115)
+        h = b.get_height()
+        ax.text(b.get_x() + b.get_width() / 2, h, f"{h:.1f}%", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+    ax.set_ylim(0, 105)
+    ax.grid(axis="y", alpha=0.25)
 
-    # Panel 2: Monthly Cohort Conversion & D7/D30 Retention
+    # Panel 2: Exact Day Retention vs Rolling Interval Repeat (All Converted)
     ax = axes[0, 1]
-    ms = [m[:7] for m in df_monthly_f["bind_month"]]
-    x = np.arange(len(ms))
-    ax.plot(x, df_monthly_f["conv_rate"] * 100, marker="o", linewidth=2, color="#2563eb", label="Bind -> Trade Conv %")
-    d7_r = (df_monthly_f["d7_retained"] / df_monthly_f["d7_eligible"].replace(0, np.nan)) * 100
-    d30_r = (df_monthly_f["d30_retained"] / df_monthly_f["d30_eligible"].replace(0, np.nan)) * 100
-    ax.plot(x, d7_r, marker="s", linewidth=2, color="#16a34a", label="D7 Repeat % (of Converted)")
-    ax.plot(x, d30_r, marker="^", linewidth=2, color="#ea580c", label="D30 Retained % (of Converted)")
-    ax.set_xticks(x)
-    ax.set_xticklabels(ms, fontsize=9)
-    ax.set_ylabel("Rate (%)")
-    ax.set_title("Monthly Acquisition Cohort Conversion & Retention")
-    ax.legend(fontsize=8)
-    ax.grid(alpha=0.25)
+    r_labels = ["Exact Day +7\nRetention", "Rolling D1–D7\nRepeat", "Exact Day +30\nRetention", "Rolling D8–D30\nRepeat"]
+    r_vals = [
+        overall["exact_d7_k"] / max(1, overall["exact_d7_n"]) * 100,
+        overall["roll_d7_k"] / max(1, overall["roll_d7_n"]) * 100,
+        overall["exact_d30_k"] / max(1, overall["exact_d30_n"]) * 100,
+        overall["roll_d30_k"] / max(1, overall["roll_d30_n"]) * 100,
+    ]
+    bars = ax.bar(r_labels, r_vals, color=["#f59e0b", "#16a34a", "#ea580c", "#2563eb"], alpha=0.88)
+    ax.set_ylabel("Rate (% of Calibrated Converted Cohort)")
+    ax.set_title("Exact Day Retention vs. Interval Repeat Rate")
+    for b in bars:
+        h = b.get_height()
+        ax.text(b.get_x() + b.get_width() / 2, h, f"{h:.1f}%", ha="center", va="bottom", fontsize=9, fontweight="bold")
+    ax.set_ylim(0, 80)
+    ax.grid(axis="y", alpha=0.25)
 
-    # Panel 3: Source Type Comparison (Conversion & D30)
+    # Panel 3: Acquisition Source Conversion & D30 Repeat
     ax = axes[1, 0]
     sx = np.arange(len(df_src))
     w = 0.28
-    ax.bar(sx - w, df_src["conv_rate"] * 100, width=w, color="#2563eb", label="Bind -> Trade %")
-    ax.bar(sx, df_src["d7_rate"].fillna(0) * 100, width=w, color="#16a34a", label="D7 Repeat %")
-    ax.bar(sx + w, df_src["d30_rate"].fillna(0) * 100, width=w, color="#f59e0b", label="D30 Retained %")
+    ax.bar(sx - w, df_src["conv_incl"] / df_src["bound"] * 100, width=w, color="#2563eb", label="Conv (Incl. Same Hr)")
+    ax.bar(sx, df_src["conv_strict"] / df_src["bound"] * 100, width=w, color="#0ea5e9", label="Conv (Strict >Bind Hr)")
+    ax.bar(sx + w, df_src["roll_d30_k"] / df_src["roll_d30_n"].replace(0, np.nan).fillna(1) * 100, width=w, color="#f59e0b", label="D8–D30 Repeat %")
     ax.set_xticks(sx)
-    ax.set_xticklabels(df_src["source_type"], fontsize=8.5)
+    ax.set_xticklabels(df_src["source"], fontsize=8, rotation=10)
     ax.set_ylabel("Rate (%)")
-    ax.set_title("Funnel Quality by Acquisition Source")
-    ax.legend(fontsize=8)
+    ax.set_title("Funnel Metrics by Acquisition Source (incl. UNKNOWN)")
+    ax.legend(fontsize=7.5)
     ax.grid(axis="y", alpha=0.25)
 
-    # Panel 4: Trader Lifecycle Segmentation (Count vs Volume Share)
+    # Panel 4: Lifecycle Segmentation
     ax = axes[1, 1]
     stage_order = ["MATURE_CORE", "GROWING", "NEW", "DORMANT_AT_RISK", "CHURNED"]
     lc_plot = df_lc.set_index("lifecycle_stage").reindex(stage_order).dropna().reset_index()
@@ -168,72 +183,83 @@ def run() -> dict:
     fig.savefig(FIG_DIR / "fig02_funnel_lifecycle.png", dpi=180)
     plt.close(fig)
 
-    # Write Markdown Report
+    # Write Audit-Hardened Markdown Report
     md = [
-        "# Acquisition Funnel, Retention & Lifecycle Report (`FUNNEL_LIFECYCLE_REPORT.md`)",
+        "# Acquisition Funnel, Exact vs. Interval Retention & Lifecycle Report (`FUNNEL_LIFECYCLE_REPORT.md`)",
         "",
-        "> **Scope**: 100% census of GMX v2 Arbitrum first-time referral bindings (`2026-06-01` to `2026-11-30`) matched against real referral trade activity. Denominators for D7 (`first_trade <= 2026-11-23`) and D30 (`first_trade <= 2026-10-31`) are strictly right-censoring calibrated.",
+        "> **Audit-Hardened Scope (P0-3)**:",
+        f"> - Deduplicated to `{n_bound:,}` unique bound addresses (`2026-06-01` to `2026-11-30`), separating `{n_bound - n_pre_bind:,}` new-to-window addresses from `{n_pre_bind:,}` existing traders who bound a new code after prior trades in the window.",
+        f"> - Uses **binding timestamp (`bind_ts`)** against hourly trade buckets: `{n_ambig:,}` bound addresses traded inside the **same hourly bucket** as their bind (`AMBIGUOUS_SAME_HOUR`). Both **Inclusive (`>= bind hour`)** and **Strict (`> bind hour`)** bounds are reported below.",
+        "> - Unverified / unmapped codes are explicitly classified as `UNKNOWN` rather than defaulted to External KOL.",
         "",
-        "## 1. End-to-End Referral Acquisition Funnel",
+        "## 1. End-to-End Funnel & Exact vs. Interval Retention (Explicit Valid Denominators)",
         "",
-        "| Funnel Step | Numerator / Denominator | Rate | Wilson 95% CI |",
+        "| Metric | Numerator / Valid Denominator | Rate | Wilson 95% CI |",
         "| --- | ---: | ---: | --- |",
-        f"| 1. Referral Code Bound (Top of Funnel) | `{n_bound_all:,}` | `100.00%` | — |",
-        f"| 2. Bound → First Referred Trade | `{n_conv_all:,} / {n_bound_all:,}` | **`{p_conv*100:.2f}%`** | `[{ci_conv_lo*100:.2f}%, {ci_conv_hi*100:.2f}%]` |",
-        f"| 3. D7 Rolling Repeat (of Converted, Calibrated) | `{n_d7_ret:,} / {n_d7_elig:,}` | **`{p_d7*100:.2f}%`** | `[{ci_d7_lo*100:.2f}%, {ci_d7_hi*100:.2f}%]` |",
-        f"| 4. D30 Retention (Days 8–30, Calibrated) | `{n_d30_ret:,} / {n_d30_elig:,}` | **`{p_d30*100:.2f}%`** | `[{ci_d30_lo*100:.2f}%, {ci_d30_hi*100:.2f}%]` |",
+    ]
+    def add_row(label, k, n):
+        p, lo, hi = wilson_ci(k, n)
+        md.append(f"| {label} | `{k:,} / {n:,}` | **`{p*100:.2f}%`** | `[{lo*100:.2f}%, {hi*100:.2f}%]` |")
+
+    add_row("Bind → Trade (All Binds, Inclusive `>= bind hour`)", overall["conv_incl"], overall["bound"])
+    add_row("Bind → Trade (All Binds, Strict `> bind hour`)", overall["conv_strict"], overall["bound"])
+    add_row("Fixed D7 Bind-to-Trade Conversion (`bind <= 2026-11-23`)", overall["d7_bind_k"], overall["d7_bind_n"])
+    add_row("Fixed D30 Bind-to-Trade Conversion (`bind <= 2026-10-31`)", overall["d30_bind_k"], overall["d30_bind_n"])
+    add_row("Exact Day +7 Retention (of Converted, `first_trade <= 11-23`)", overall["exact_d7_k"], overall["exact_d7_n"])
+    add_row("Rolling D1–D7 Repeat Rate (of Converted, `first_trade <= 11-23`)", overall["roll_d7_k"], overall["roll_d7_n"])
+    add_row("Exact Day +30 Retention (of Converted, `first_trade <= 10-31`)", overall["exact_d30_k"], overall["exact_d30_n"])
+    add_row("Rolling D8–D30 Repeat Rate (of Converted, `first_trade <= 10-31`)", overall["roll_d30_k"], overall["roll_d30_n"])
+
+    md += [
         "",
-        "## 2. Funnel Quality by Acquisition Source",
+        "## 2. Acquisition Source Breakdown & Same-Hour Ambiguity Sensitivity",
         "",
-        "| Acquisition Source | Bound Traders | Converted | Conv Rate | D7 Repeat | D30 Retained | 6M Volume ($M) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Acquisition Source | Bound (New / Pre-Exist) | Ambig Same-Hr | Conv Incl. (`>=Hr`) | Conv Strict (`>Hr`) | Fixed D7 Bind Conv | Exact D7 / Roll D1–7 | Exact D30 / Roll D8–30 | Post-Bind Vol ($M) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for _, r in df_src.iterrows():
-        d7_s = f"{r['d7_rate']*100:.1f}%" if pd.notna(r["d7_rate"]) else "N/A"
-        d30_s = f"{r['d30_rate']*100:.1f}%" if pd.notna(r["d30_rate"]) else "N/A"
+        c_in = r["conv_incl"] / r["bound"] * 100
+        c_st = r["conv_strict"] / r["bound"] * 100
+        d7b = r["d7_bind_k"] / max(1, r["d7_bind_n"]) * 100
+        ed7 = r["exact_d7_k"] / max(1, r["exact_d7_n"]) * 100
+        rd7 = r["roll_d7_k"] / max(1, r["roll_d7_n"]) * 100
+        ed30 = r["exact_d30_k"] / max(1, r["exact_d30_n"]) * 100
+        rd30 = r["roll_d30_k"] / max(1, r["roll_d30_n"]) * 100
         md.append(
-            f"| {r['source_type']} | {int(r['bound']):,} | {int(r['converted']):,} | "
-            f"{r['conv_rate']*100:.2f}% | {d7_s} | {d30_s} | ${r['volume_usd']/1e6:,.2f}M |"
+            f"| `{r['source']}` | `{int(r['bound']):,}` (`{int(r['new_only']):,}` / `{int(r['pre_bind_existing']):,}`) | `{int(r['ambig_same_hour']):,}` | "
+            f"**`{c_in:.2f}%`** | **`{c_st:.2f}%`** | `{d7b:.2f}%` | `{ed7:.1f}%` / `{rd7:.1f}%` | `{ed30:.1f}%` / `{rd30:.1f}%` | `${r['vol_incl_usd']/1e6:,.2f}M` |"
         )
 
     md += [
         "",
-        "## 3. Trader Lifecycle Segmentation & Operational Playbook (as of `2026-11-30`)",
+        f"> **Key Sensitivity Finding**: For `External Affiliate / KOL` (`n = {int(ext_row['bound']):,}`), inclusive bind-to-trade conversion is **`{ext_row['conv_incl']/ext_row['bound']*100:.2f}%`** (`{int(ext_row['conv_incl']):,}/{int(ext_row['bound']):,}`), while **strict post-bind-hour conversion** (excluding traders who only traded inside the ambiguous binding hour) drops to **`{ext_row['conv_strict']/ext_row['bound']*100:.2f}%`** (`{int(ext_row['conv_strict']):,}/{int(ext_row['bound']):,}`). Restricting strictly to new-to-window addresses (`n = {ext_new['bound']:,}`) yields **`{ext_new['conv_strict']/max(1,ext_new['bound'])*100:.2f}%`** strict conversion.",
         "",
-        "| Lifecycle Stage | Traders | Trader Share | 6M Volume ($M) | Volume Share | Median Active Days | Recommended Ops Action |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        "## 3. Trader Lifecycle Segmentation (as of `2026-11-30`)",
+        "",
+        "| Lifecycle Stage | Traders | Trader Share | 6M Volume ($M) | Volume Share | Median Active Days |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
-    playbooks = {
-        "MATURE_CORE": "VIP fee-tier protection, dedicated BD support, early access to new perp markets",
-        "GROWING": "Milestone volume rebate quest to graduate into MATURE_CORE",
-        "NEW": "7-day onboarding nudge & first-trade fee discount reminder",
-        "DORMANT_AT_RISK": "Win-back trigger (15–45d inactivity): targeted fee-rebate voucher before full churn",
-        "CHURNED": "Low-cost automated reactivation on major market volatility events",
-    }
     for _, r in lc_plot.iterrows():
-        st = r["lifecycle_stage"]
         md.append(
-            f"| `{st}` | {int(r['trader_count']):,} | {r['trader_count']/tot_traders*100:.1f}% | "
-            f"${r['volume_usd']/1e6:,.2f}M | {r['volume_usd']/tot_vol*100:.1f}% | "
-            f"{r['median_active_days']:.0f}d | {playbooks.get(st, '')} |"
+            f"| `{r['lifecycle_stage']}` | {int(r['trader_count']):,} | {r['trader_count']/tot_traders*100:.1f}% | "
+            f"${r['volume_usd']/1e6:,.2f}M | {r['volume_usd']/tot_vol*100:.1f}% | {r['median_active_days']:.0f}d |"
         )
 
-    md += [
-        "",
-        "![Funnel & Lifecycle](figures/fig02_funnel_lifecycle.png)",
-    ]
+    md += ["", "![Funnel & Lifecycle](figures/fig02_funnel_lifecycle.png)"]
     (REPORT_DIR / "FUNNEL_LIFECYCLE_REPORT.md").write_text("\n".join(md) + "\n", encoding="utf-8")
 
     metrics = {
-        "bound_traders": n_bound_all,
-        "converted_traders": n_conv_all,
-        "bind_to_trade_conv": round(p_conv, 4),
-        "d7_repeat_rate": round(p_d7, 4),
-        "d30_retention_rate": round(p_d30, 4),
-        "active_referred_traders_6m": int(tot_traders),
-        "mature_core_volume_share": round(float(lc_plot.loc[lc_plot["lifecycle_stage"] == "MATURE_CORE", "volume_usd"].sum() / tot_vol), 4),
+        "bound_unique": n_bound,
+        "pre_bind_existing": n_pre_bind,
+        "ambiguous_same_hour": n_ambig,
+        "ext_kol_conv_incl": round(ext_row["conv_incl"] / ext_row["bound"], 4),
+        "ext_kol_conv_strict": round(ext_row["conv_strict"] / ext_row["bound"], 4),
+        "exact_d7_retention": round(overall["exact_d7_k"] / max(1, overall["exact_d7_n"]), 4),
+        "rolling_d1_d7_repeat": round(overall["roll_d7_k"] / max(1, overall["roll_d7_n"]), 4),
+        "exact_d30_retention": round(overall["exact_d30_k"] / max(1, overall["exact_d30_n"]), 4),
+        "rolling_d8_d30_repeat": round(overall["roll_d30_k"] / max(1, overall["roll_d30_n"]), 4),
     }
-    print("[FUNNEL]", json.dumps(metrics))
+    print("[FUNNEL_AUDIT]", json.dumps(metrics))
     return metrics
 
 

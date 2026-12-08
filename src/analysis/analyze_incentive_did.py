@@ -1,34 +1,44 @@
 """
-Module 3: Natural-Experiment Difference-in-Differences (DiD) Causal Evaluation
-of Arbitrum STIP (12M ARB) & LTIPP / STIP-Bridge Incentives on GMX v2.
+Module 3 (Audit-Hardened): Natural-Experiment Difference-in-Differences (DiD)
+Evaluation of Arbitrum STIP & LTIPP Incentives on GMX v2.
 
-Natural Experiment Design:
-- Treated Group : GMX v2 on Arbitrum (received 12M ARB STIP grant starting 2023-11-08,
-                  followed by STIP-Bridge / LTIPP in Summer 2024).
-- Control Group : GMX v2 on Avalanche (identical smart contracts, UI, fee structure,
-                  oracle & perp markets, but ZERO Arbitrum ARB incentives).
-- Estimation    : Log-linear DiD OLS with Newey-West (HAC, lag=7) robust standard errors,
-                  parallel-trends pre-test, incremental volume & protocol fee estimation,
-                  incentive ROI using real Binance ARBUSDT daily closing prices, and
-                  post-incentive mercenary liquidity decay curve.
+Methodological Controls (P0-4 & P0-5):
+- Date-paired cross-chain difference series: delta_y_t = log1p(Y_arb,t) - log1p(Y_avax,t)
+  (and level difference delta_Y_t = Y_arb,t - Y_avax,t), eliminating shared daily crypto shocks.
+- Newey-West (Bartlett) HAC SEs on the paired time series with 7 / 14 / 28-day lag sensitivity.
+- Event-study monthly dynamic treatment effects, pre-trend 95% CI, in-time placebo test
+  (2023-09-25), and pre-period baseline sensitivity (2023-08-01 / 08-15 / 09-01).
+- Explicit 95% uncertainty intervals for incremental USD estimates.
+- Budget-cost valuation scenarios (8M / 10M / 12M ARB at real avg Binance ARBUSDT price)
+  distinguishing Gross Fee Recovery Ratio vs. Protocol+Staker Fee Share (37%) Recovery Ratio.
+- Honest scope limits: 1 treated chain vs. 1 control chain; p > 0.05 pre-trend does NOT
+  prove causal identification; non-significant results preserved without tuning.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import duckdb
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import math
 import numpy as np
 import pandas as pd
 
+ROOT = Path(__file__).resolve().parents[2]
+DB_PATH = ROOT / "data" / "gmx_growth.duckdb"
+REPORT_DIR = ROOT / "reports"
+FIG_DIR = REPORT_DIR / "figures"
+FIG_DIR.mkdir(parents=True, exist_ok=True)
 
-def ols_newey_west_hac(y: np.ndarray, X: np.ndarray, maxlags: int = 7) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Exact OLS with Newey-West (Bartlett kernel) HAC standard errors and two-sided normal p-values."""
+# GMX v2 public fee split: 63% GM Liquidity Providers, 27% GMX Stakers, 10% Protocol Treasury
+PROTOCOL_AND_STAKER_FEE_SHARE = 0.37
+
+
+def ols_newey_west_hac(y: np.ndarray, X: np.ndarray, maxlags: int = 14) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     n, k = X.shape
     xtx_inv = np.linalg.inv(X.T @ X)
     beta = xtx_inv @ (X.T @ y)
@@ -40,261 +50,310 @@ def ols_newey_west_hac(y: np.ndarray, X: np.ndarray, maxlags: int = 7) -> tuple[
         G = Xe[lag:].T @ Xe[:-lag]
         S += w * (G + G.T)
     cov = xtx_inv @ S @ xtx_inv * (n / max(1, n - k))
-    se = np.sqrt(np.diag(cov))
+    se = np.sqrt(np.maximum(np.diag(cov), 1e-18))
     z = np.abs(beta / se)
     pvals = np.array([math.erfc(zi / math.sqrt(2.0)) for zi in z])
     return beta, se, pvals
 
-ROOT = Path(__file__).resolve().parents[2]
-DB_PATH = ROOT / "data" / "gmx_growth.duckdb"
-REPORT_DIR = ROOT / "reports"
-FIG_DIR = REPORT_DIR / "figures"
-FIG_DIR.mkdir(parents=True, exist_ok=True)
 
-# Official Arbitrum DAO STIP grant allocated to GMX v2: 12,000,000 ARB
-# Publicly disclosed allocation: ~6M ARB GM Liquidity + ~4M ARB Trading Fee Rebates + ~2M ARB Ecosystem Grants
-# We report ROI against both total 12M ARB grant and the 10M ARB direct liquidity+trading allocation.
-STIP_ARB_TOTAL = 12_000_000.0
-STIP_ARB_DIRECT = 10_000_000.0
+def build_paired_panel(df: pd.DataFrame) -> pd.DataFrame:
+    arb = df[df["chain"] == "arbitrum"].set_index("date_utc")
+    avax = df[df["chain"] == "avalanche"].set_index("date_utc")
+    common = arb.index.intersection(avax.index)
+    p = pd.DataFrame(index=common).sort_index()
+    p["incentive_regime"] = arb.loc[common, "incentive_regime"]
+    p["arb_close_usd"] = arb.loc[common, "arb_close_usd"]
+    for col in ["total_volume_usd", "total_fee_usd"]:
+        p[f"arb_{col}"] = arb.loc[common, col].astype(float)
+        p[f"avax_{col}"] = avax.loc[common, col].astype(float)
+        p[f"diff_log_{col}"] = np.log1p(p[f"arb_{col}"].clip(lower=0)) - np.log1p(p[f"avax_{col}"].clip(lower=0))
+        p[f"diff_lvl_{col}"] = p[f"arb_{col}"] - p[f"avax_{col}"]
+    return p.reset_index()
 
 
-def run_did_ols(df: pd.DataFrame, outcome_col: str, treat_regime: str, pre_regime: str = "PRE_STIP") -> dict:
-    sub = df[df["incentive_regime"].isin([pre_regime, treat_regime])].copy()
-    sub["post"] = (sub["incentive_regime"] == treat_regime).astype(int)
-    sub["treat"] = sub["is_treated_chain"].astype(int)
-    sub["did"] = sub["post"] * sub["treat"]
-    sub["y"] = np.log1p(sub[outcome_col].clip(lower=0.0))
+def run_paired_did(
+    paired: pd.DataFrame,
+    outcome_col: str,
+    treat_regime: str,
+    pre_start: str = "2023-08-15",
+    maxlags: int = 14,
+) -> dict:
+    pre_mask = (paired["date_utc"] >= pre_start) & (paired["date_utc"] <= "2023-11-07")
+    post_mask = paired["incentive_regime"] == treat_regime
+    sub = paired[pre_mask | post_mask].copy().sort_values("date_utc")
+    sub["post"] = (sub["incentive_regime"] == treat_regime).astype(float)
 
-    X = np.column_stack([np.ones(len(sub)), sub[["treat", "post", "did"]].to_numpy(dtype=float)])
-    y = sub["y"].to_numpy(dtype=float)
-    params, bse, pvals = ols_newey_west_hac(y, X, maxlags=7)
+    X = np.column_stack([np.ones(len(sub)), sub["post"].to_numpy()])
+    # Log-diff DiD
+    y_log = sub[f"diff_log_{outcome_col}"].to_numpy()
+    b_log, se_log, p_log = ols_newey_west_hac(y_log, X, maxlags=maxlags)
+    beta, se, pval = float(b_log[1]), float(se_log[1]), float(p_log[1])
 
-    beta = float(params[3])
-    se = float(bse[3])
-    pval = float(pvals[3])
-    pct_lift = (np.exp(beta) - 1.0) * 100.0
-    ci_lo = (np.exp(beta - 1.96 * se) - 1.0) * 100.0
-    ci_hi = (np.exp(beta + 1.96 * se) - 1.0) * 100.0
+    pct_lift = (math.exp(beta) - 1.0) * 100.0
+    ci_lo = (math.exp(beta - 1.96 * se) - 1.0) * 100.0
+    ci_hi = (math.exp(beta + 1.96 * se) - 1.0) * 100.0
 
-    # Counterfactual incremental USD on treated chain during treat_regime
-    treated_post = sub[(sub["treat"] == 1) & (sub["post"] == 1)]
-    actual_sum = float(treated_post[outcome_col].sum())
-    counterfactual_sum = actual_sum / np.exp(beta) if beta != 0 else actual_sum
-    incremental_sum = actual_sum - counterfactual_sum
+    # Level-diff DiD (USD/day)
+    y_lvl = sub[f"diff_lvl_{outcome_col}"].to_numpy()
+    b_lvl, se_lvl, p_lvl = ols_newey_west_hac(y_lvl, X, maxlags=maxlags)
+
+    # Incremental USD & 95% CI from log-diff specification
+    actual_sum = float(sub.loc[sub["post"] == 1, f"arb_{outcome_col}"].sum())
+    inc_point = actual_sum * (1.0 - math.exp(-beta))
+    inc_ci_lo = actual_sum * (1.0 - math.exp(-(beta - 1.96 * se)))
+    inc_ci_hi = actual_sum * (1.0 - math.exp(-(beta + 1.96 * se)))
 
     return {
         "regime": treat_regime,
         "outcome": outcome_col,
-        "n_obs": int(len(sub)),
+        "pre_start": pre_start,
+        "maxlags": maxlags,
+        "n_days": int(len(sub)),
         "beta_log": round(beta, 4),
         "se_hac": round(se, 4),
         "p_value": round(pval, 6),
         "pct_lift": round(pct_lift, 2),
         "ci95_lo_pct": round(ci_lo, 2),
         "ci95_hi_pct": round(ci_hi, 2),
+        "level_did_usd_per_day": round(float(b_lvl[1]), 2),
+        "level_se_usd_per_day": round(float(se_lvl[1]), 2),
+        "level_p_value": round(float(p_lvl[1]), 6),
         "actual_usd": round(actual_sum, 2),
-        "counterfactual_usd": round(counterfactual_sum, 2),
-        "incremental_usd": round(incremental_sum, 2),
+        "incremental_usd": round(inc_point, 2),
+        "incremental_ci95_lo_usd": round(inc_ci_lo, 2),
+        "incremental_ci95_hi_usd": round(inc_ci_hi, 2),
     }
 
 
-def parallel_trends_test(df: pd.DataFrame, outcome_col: str) -> dict:
-    """Test whether Arbitrum vs Avalanche had differential linear time trends during PRE_STIP."""
-    pre = df[df["incentive_regime"] == "PRE_STIP"].copy()
-    pre["t"] = (pre["date_utc"] - pre["date_utc"].min()).dt.days
-    pre["treat"] = pre["is_treated_chain"].astype(int)
-    pre["t_x_treat"] = pre["t"] * pre["treat"]
-    pre["y"] = np.log1p(pre[outcome_col].clip(lower=0.0))
+def pretrend_and_placebo(paired: pd.DataFrame, outcome_col: str, pre_start: str = "2023-08-15", maxlags: int = 14) -> dict:
+    pre = paired[(paired["date_utc"] >= pre_start) & (paired["date_utc"] <= "2023-11-07")].copy().sort_values("date_utc")
+    t = np.arange(len(pre), dtype=float)
+    y = pre[f"diff_log_{outcome_col}"].to_numpy()
+    b, se, p = ols_newey_west_hac(y, np.column_stack([np.ones(len(pre)), t]), maxlags=maxlags)
 
-    X = np.column_stack([np.ones(len(pre)), pre[["treat", "t", "t_x_treat"]].to_numpy(dtype=float)])
-    y = pre["y"].to_numpy(dtype=float)
-    params, _, pvals = ols_newey_west_hac(y, X, maxlags=7)
+    # In-time placebo test splitting pre-period at 2023-09-25
+    placebo_post = (pre["date_utc"] >= "2023-09-25").astype(float).to_numpy()
+    bp, sep, pp = ols_newey_west_hac(y, np.column_stack([np.ones(len(pre)), placebo_post]), maxlags=maxlags)
     return {
-        "outcome": outcome_col,
-        "slope_diff": round(float(params[3]), 5),
-        "p_value": round(float(pvals[3]), 4),
-        "passed_005": bool(pvals[3] > 0.05),
+        "slope": round(float(b[1]), 5),
+        "slope_se": round(float(se[1]), 5),
+        "slope_ci95": [round(float(b[1] - 1.96 * se[1]), 5), round(float(b[1] + 1.96 * se[1]), 5)],
+        "slope_pval": round(float(p[1]), 4),
+        "placebo_beta": round(float(bp[1]), 4),
+        "placebo_se": round(float(sep[1]), 4),
+        "placebo_pval": round(float(pp[1]), 4),
     }
+
+
+def monthly_event_study(paired: pd.DataFrame, outcome_col: str, maxlags: int = 7) -> pd.DataFrame:
+    sub = paired[(paired["date_utc"] >= "2023-08-15") & (paired["date_utc"] <= "2024-12-31")].copy()
+    # Relative 30-day bins anchored at STIP start (2023-11-08 -> bin 0; bin -1 is ref)
+    sub["rel_month"] = np.floor((sub["date_utc"] - pd.Timestamp("2023-11-08")).dt.days / 30.0).astype(int)
+    sub = sub[(sub["rel_month"] >= -3) & (sub["rel_month"] <= 12)].copy()
+    bins = sorted([m for m in sub["rel_month"].unique() if m != -1])
+    X_cols = [np.ones(len(sub))] + [(sub["rel_month"] == m).astype(float).to_numpy() for m in bins]
+    X = np.column_stack(X_cols)
+    y = sub[f"diff_log_{outcome_col}"].to_numpy()
+    b, se, p = ols_newey_west_hac(y, X, maxlags=maxlags)
+    rows = [{"rel_month": -1, "beta": 0.0, "se": 0.0, "pval": 1.0}]
+    for i, m in enumerate(bins, 1):
+        rows.append({"rel_month": int(m), "beta": float(b[i]), "se": float(se[i]), "pval": float(p[i])})
+    return pd.DataFrame(rows).sort_values("rel_month").reset_index(drop=True)
 
 
 def run() -> dict:
     con = duckdb.connect(str(DB_PATH), read_only=True)
     df = con.execute("SELECT * FROM dwd_protocol_daily ORDER BY chain, date_utc").df()
     con.close()
-
     df["date_utc"] = pd.to_datetime(df["date_utc"])
+    paired = build_paired_panel(df)
+    paired_did = paired[(paired["date_utc"] >= "2023-08-01") & (paired["date_utc"] <= "2024-12-31")].copy()
 
-    # Focus causal analysis window: 2023-08-15 (post-launch stabilization) to 2024-12-31
-    df_did = df[(df["date_utc"] >= "2023-08-15") & (df["date_utc"] <= "2024-12-31")].copy()
-
-    # Parallel trends check
-    pt_vol = parallel_trends_test(df_did, "total_volume_usd")
-    pt_fee = parallel_trends_test(df_did, "total_fee_usd")
-
-    # DiD Estimates: STIP_ACTIVE, POST_STIP_COOLDOWN, LTIPP_STIP_BRIDGE, POST_INCENTIVE_ORGANIC
+    # Primary specification: paired diff series, pre_start=2023-08-15, Newey-West HAC maxlags=14
     regimes = ["STIP_ACTIVE", "POST_STIP_COOLDOWN", "LTIPP_STIP_BRIDGE", "POST_INCENTIVE_ORGANIC"]
-    vol_res = [run_did_ols(df_did, "total_volume_usd", r) for r in regimes]
-    fee_res = [run_did_ols(df_did, "total_fee_usd", r) for r in regimes]
+    vol_res = [run_paired_did(paired_did, "total_volume_usd", r, pre_start="2023-08-15", maxlags=14) for r in regimes]
+    fee_res = [run_paired_did(paired_did, "total_fee_usd", r, pre_start="2023-08-15", maxlags=14) for r in regimes]
 
-    # Real ARB price during STIP (2023-11-08 to 2024-03-29)
-    stip_arb_prices = df_did[(df_did["chain"] == "arbitrum") & (df_did["incentive_regime"] == "STIP_ACTIVE")]["arb_close_usd"].dropna()
-    avg_arb_price_stip = float(stip_arb_prices.mean())
-    stip_cost_total_usd = STIP_ARB_TOTAL * avg_arb_price_stip
-    stip_cost_direct_usd = STIP_ARB_DIRECT * avg_arb_price_stip
+    # Sensitivity 1: HAC lag sensitivity (7 / 14 / 28 days) on STIP_ACTIVE
+    lag_sens_vol = [run_paired_did(paired_did, "total_volume_usd", "STIP_ACTIVE", pre_start="2023-08-15", maxlags=L) for L in [7, 14, 28]]
+    lag_sens_fee = [run_paired_did(paired_did, "total_fee_usd", "STIP_ACTIVE", pre_start="2023-08-15", maxlags=L) for L in [7, 14, 28]]
 
-    stip_vol_inc = vol_res[0]["incremental_usd"]
+    # Sensitivity 2: Pre-period baseline start sensitivity (08-01 / 08-15 / 09-01)
+    base_sens_vol = [run_paired_did(paired_did, "total_volume_usd", "STIP_ACTIVE", pre_start=ps, maxlags=14) for ps in ["2023-08-01", "2023-08-15", "2023-09-01"]]
+    base_sens_fee = [run_paired_did(paired_did, "total_fee_usd", "STIP_ACTIVE", pre_start=ps, maxlags=14) for ps in ["2023-08-01", "2023-08-15", "2023-09-01"]]
+
+    pt_vol = pretrend_and_placebo(paired_did, "total_volume_usd", pre_start="2023-08-15", maxlags=14)
+    pt_fee = pretrend_and_placebo(paired_did, "total_fee_usd", pre_start="2023-08-15", maxlags=14)
+    es_vol = monthly_event_study(paired_did, "total_volume_usd", maxlags=7)
+
+    # Budget-cost valuation scenarios (real avg ARBUSDT close price during STIP window)
+    avg_arb_stip = float(paired_did[paired_did["incentive_regime"] == "STIP_ACTIVE"]["arb_close_usd"].dropna().mean())
     stip_fee_inc = fee_res[0]["incremental_usd"]
-    stip_vol_per_usd = stip_vol_inc / stip_cost_direct_usd if stip_cost_direct_usd > 0 else 0.0
-    stip_fee_roi_direct = stip_fee_inc / stip_cost_direct_usd if stip_cost_direct_usd > 0 else 0.0
-    stip_fee_roi_total = stip_fee_inc / stip_cost_total_usd if stip_cost_total_usd > 0 else 0.0
+    stip_fee_lo = fee_res[0]["incremental_ci95_lo_usd"]
+    stip_fee_hi = fee_res[0]["incremental_ci95_hi_usd"]
+    stip_vol_inc = vol_res[0]["incremental_usd"]
 
-    # Post-STIP Decay Analysis: compare Arbitrum daily avg volume & fees across regimes
-    reg_summary = df_did.groupby(["chain", "incentive_regime"]).agg(
-        days=("date_utc", "count"),
-        avg_daily_vol_m=("total_volume_usd", lambda s: s.mean() / 1e6),
-        avg_daily_fee_k=("total_fee_usd", lambda s: s.mean() / 1e3),
-        total_vol_b=("total_volume_usd", lambda s: s.sum() / 1e9),
-        total_fee_m=("total_fee_usd", lambda s: s.sum() / 1e6),
-    ).reset_index()
+    scenarios = []
+    for name, arb_m in [("Conservative Direct (8M ARB)", 8e6), ("Mid Direct Trading+LP (10M ARB)", 10e6), ("Full STIP Grant Budget (12M ARB)", 12e6)]:
+        cost_usd = arb_m * avg_arb_stip
+        gross_rec = stip_fee_inc / cost_usd
+        proto_rec = (stip_fee_inc * PROTOCOL_AND_STAKER_FEE_SHARE) / cost_usd
+        scenarios.append({
+            "scenario": name,
+            "budget_usd": round(cost_usd, 2),
+            "vol_per_usd": round(stip_vol_inc / cost_usd, 1),
+            "gross_fee_recovery_pct": round(gross_rec * 100, 1),
+            "gross_fee_recovery_ci95": [round(stip_fee_lo / cost_usd * 100, 1), round(stip_fee_hi / cost_usd * 100, 1)],
+            "protocol_staker_recovery_pct": round(proto_rec * 100, 1),
+        })
 
-    # Chart 3: Natural-Experiment DiD & Mercenary Decay
+    # Chart 3: Paired-Difference DiD & Event Study
     fig, axes = plt.subplots(2, 2, figsize=(14, 9.5))
-    fig.suptitle("GMX v2 Natural Experiment DiD: Arbitrum (Treated) vs. Avalanche (Control) — STIP & LTIPP", fontsize=13, fontweight="bold")
+    fig.suptitle("GMX v2 Natural Experiment DiD (Paired Arbitrum - Avalanche Series, HAC Lag=14)", fontsize=13, fontweight="bold")
 
-    # Panel 1: Indexed 14-Day Rolling Volume (Pre-STIP mean = 100)
     ax = axes[0, 0]
-    for chain, color, label in [("arbitrum", "#2563eb", "Arbitrum (Treated: 12M ARB STIP)"), ("avalanche", "#ea580c", "Avalanche (Control: 0 ARB)")]:
-        c_df = df_did[df_did["chain"] == chain].sort_values("date_utc").copy()
-        pre_mean = c_df[c_df["incentive_regime"] == "PRE_STIP"]["total_volume_usd"].mean()
-        c_df["idx"] = c_df["total_volume_usd"].rolling(14, min_periods=7).mean() / pre_mean * 100.0
-        ax.plot(c_df["date_utc"], c_df["idx"], color=color, linewidth=2, label=label)
+    p_plot = paired_did[paired_did["date_utc"] >= "2023-08-15"].copy()
+    ax.plot(p_plot["date_utc"], p_plot["diff_log_total_volume_usd"].rolling(14, min_periods=7).mean(), color="#2563eb", linewidth=2, label="14d Avg log1p(Vol_Arb) - log1p(Vol_Avax)")
+    pre_mean_diff = p_plot[p_plot["incentive_regime"] == "PRE_STIP"]["diff_log_total_volume_usd"].mean()
+    ax.axhline(pre_mean_diff, color="gray", linestyle="--", label=f"Pre-STIP Mean ({pre_mean_diff:.2f})")
     ax.axvspan(pd.Timestamp("2023-11-08"), pd.Timestamp("2024-03-29"), color="#22c55e", alpha=0.14, label="STIP Active")
     ax.axvspan(pd.Timestamp("2024-06-16"), pd.Timestamp("2024-09-15"), color="#a855f7", alpha=0.12, label="STIP-Bridge / LTIPP")
-    ax.axhline(100, color="gray", linestyle="--", alpha=0.5)
-    ax.set_ylabel("14d Rolling Volume Index (Pre-STIP = 100)")
-    ax.set_title("Indexed Daily Volume: Treated vs. Control")
-    ax.legend(fontsize=7.5, loc="upper left")
+    ax.set_ylabel("Paired Log-Volume Spread")
+    ax.set_title("Paired Cross-Chain Volume Spread Over Time")
+    ax.legend(fontsize=7.5, loc="upper right")
     ax.grid(alpha=0.25)
 
-    # Panel 2: Indexed 14-Day Rolling Protocol Fees (Pre-STIP mean = 100)
     ax = axes[0, 1]
-    for chain, color, label in [("arbitrum", "#2563eb", "Arbitrum (Treated)"), ("avalanche", "#ea580c", "Avalanche (Control)")]:
-        c_df = df_did[df_did["chain"] == chain].sort_values("date_utc").copy()
-        pre_mean = c_df[c_df["incentive_regime"] == "PRE_STIP"]["total_fee_usd"].mean()
-        c_df["idx"] = c_df["total_fee_usd"].rolling(14, min_periods=7).mean() / pre_mean * 100.0
-        ax.plot(c_df["date_utc"], c_df["idx"], color=color, linewidth=2, label=label)
+    ax.plot(p_plot["date_utc"], p_plot["diff_log_total_fee_usd"].rolling(14, min_periods=7).mean(), color="#10b981", linewidth=2, label="14d Avg log1p(Fee_Arb) - log1p(Fee_Avax)")
+    pre_mean_fee = p_plot[p_plot["incentive_regime"] == "PRE_STIP"]["diff_log_total_fee_usd"].mean()
+    ax.axhline(pre_mean_fee, color="gray", linestyle="--", label=f"Pre-STIP Mean ({pre_mean_fee:.2f})")
     ax.axvspan(pd.Timestamp("2023-11-08"), pd.Timestamp("2024-03-29"), color="#22c55e", alpha=0.14)
     ax.axvspan(pd.Timestamp("2024-06-16"), pd.Timestamp("2024-09-15"), color="#a855f7", alpha=0.12)
-    ax.axhline(100, color="gray", linestyle="--", alpha=0.5)
-    ax.set_ylabel("14d Rolling Fee Index (Pre-STIP = 100)")
-    ax.set_title("Indexed Protocol Fees: Treated vs. Control")
+    ax.set_ylabel("Paired Log-Fee Spread")
+    ax.set_title("Paired Cross-Chain Protocol Fee Spread Over Time")
+    ax.legend(fontsize=7.5, loc="upper right")
+    ax.grid(alpha=0.25)
+
+    # Panel 3: Monthly Event Study (Relative to STIP launch, ref = -1)
+    ax = axes[1, 0]
+    ax.errorbar(es_vol["rel_month"], es_vol["beta"], yerr=1.96 * es_vol["se"], fmt="o-", color="#2563eb", capsize=3, linewidth=1.8)
+    ax.axhline(0, color="black", linestyle="--", linewidth=0.9)
+    ax.axvline(-0.5, color="#dc2626", linestyle=":", linewidth=1.2, label="STIP Launch (2023-11-08)")
+    ax.set_xlabel("30-Day Bins Relative to STIP Launch (Ref = -1)")
+    ax.set_ylabel("Log-Diff Treatment Effect (95% HAC CI)")
+    ax.set_title("Event Study: Dynamic Volume Spread vs. Pre-STIP Month -1")
     ax.legend(fontsize=8)
     ax.grid(alpha=0.25)
 
-    # Panel 3: DiD Causal Lift (%) across Regimes with 95% HAC CI
-    ax = axes[1, 0]
-    labels = ["STIP\nActive", "Post-STIP\nCooldown", "LTIPP /\nBridge", "Post-Incentive\nOrganic"]
-    x = np.arange(len(labels))
-    v_lifts = [r["pct_lift"] for r in vol_res]
-    v_err_lo = [r["pct_lift"] - r["ci95_lo_pct"] for r in vol_res]
-    v_err_hi = [r["ci95_hi_pct"] - r["pct_lift"] for r in vol_res]
-    f_lifts = [r["pct_lift"] for r in fee_res]
-    ax.bar(x - 0.18, v_lifts, width=0.35, color="#2563eb", alpha=0.88, yerr=[v_err_lo, v_err_hi], capsize=4, label="Volume DiD Lift % (95% HAC CI)")
-    ax.bar(x + 0.18, f_lifts, width=0.35, color="#10b981", alpha=0.88, label="Protocol Fee DiD Lift %")
-    ax.axhline(0, color="black", linewidth=0.8)
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels, fontsize=8.5)
-    ax.set_ylabel("Causal Lift vs. Pre-STIP (%)")
-    ax.set_title("DiD Treatment Effect & Post-Incentive Decay")
-    ax.legend(fontsize=8)
-    ax.grid(axis="y", alpha=0.25)
-
-    # Panel 4: STIP Economic ROI Summary (Cost vs Incremental Fees)
+    # Panel 4: Budget Scenarios — Gross Fee Recovery vs Protocol+Staker (37%) Recovery
     ax = axes[1, 1]
-    roi_labels = ["STIP Total Cost\n(12M ARB)", "Direct Alloc Cost\n(10M ARB)", "DiD Incremental\nProtocol Fees", "Actual Arbitrum\nSTIP Fees"]
-    roi_vals = [stip_cost_total_usd / 1e6, stip_cost_direct_usd / 1e6, max(0, stip_fee_inc) / 1e6, fee_res[0]["actual_usd"] / 1e6]
-    bars = ax.bar(roi_labels, roi_vals, color=["#ef4444", "#f97316", "#16a34a", "#2563eb"], alpha=0.88)
-    ax.set_ylabel("USD ($ Million)")
-    ax.set_title(f"STIP Economics (Real Avg ARB = ${avg_arb_price_stip:.2f})")
-    for b in bars:
-        h = b.get_height()
-        ax.text(b.get_x() + b.get_width() / 2, h, f"${h:.1f}M", ha="center", va="bottom", fontsize=9, fontweight="bold")
+    sx = np.arange(len(scenarios))
+    ax.bar(sx - 0.18, [s["gross_fee_recovery_pct"] for s in scenarios], width=0.35, color="#2563eb", alpha=0.88, label="Gross Fee Recovery % (100% Pool+Proto)")
+    ax.bar(sx + 0.18, [s["protocol_staker_recovery_pct"] for s in scenarios], width=0.35, color="#f59e0b", alpha=0.88, label="Protocol+Staker Share Recovery % (37%)")
+    ax.axhline(100, color="#dc2626", linestyle="--", linewidth=1, label="100% Breakeven")
+    ax.set_xticks(sx)
+    ax.set_xticklabels(["8M ARB\n($12.9M)", "10M ARB\n($16.2M)", "12M ARB\n($19.4M)"], fontsize=8.5)
+    ax.set_ylabel("Cost Recovery Ratio (%)")
+    ax.set_title(f"STIP Budget Cost Recovery Scenarios (Avg ARB=${avg_arb_stip:.2f})")
+    ax.legend(fontsize=7.5)
     ax.grid(axis="y", alpha=0.25)
 
     plt.tight_layout(rect=[0, 0, 1, 0.95])
     fig.savefig(FIG_DIR / "fig03_incentive_did_roi.png", dpi=180)
     plt.close(fig)
 
-    # Write Markdown Report
+    # Write Audit-Hardened Markdown Report
     md = [
-        "# Incentive Program Causal Evaluation & ROI Report (`INCENTIVE_DID_ROI_REPORT.md`)",
+        "# Incentive Program Causal Evaluation & Budget Recovery Report (`INCENTIVE_DID_ROI_REPORT.md`)",
         "",
-        "> **Natural Experiment Design**: Compares **GMX v2 Arbitrum** (treated with 12M ARB Arbitrum STIP grant starting `2023-11-08` and Summer 2024 STIP-Bridge/LTIPP) against **GMX v2 Avalanche** (identical protocol mechanics & UI, **0 ARB** incentives) on 100% real daily on-chain volume and fee data (`2023-08-15` to `2024-12-31`, excluding the Aug 1–14 initial launch ramp where min daily volume was `$2.2K`), valued using real Binance `ARBUSDT` daily closing prices.",
+        "> **Methodology & Identification Caveats (P0-4 & P0-5)**:",
+        "> - Constructs **date-paired cross-chain difference series** `Δy_t = log1p(Y_arb,t) - log1p(Y_avax,t)` (and level difference `ΔY_t = Y_arb,t - Y_avax,t`) on 100% real daily GMX v2 data, with **Newey-West HAC SEs** (primary `lag=14`, sensitivity `7/14/28`).",
+        "> - **Important Causal Limit**: Because only **1 treated chain (Arbitrum)** and **1 control chain (Avalanche)** exist, standard errors reflect time-series autocorrelation rather than cross-sectional cluster uncertainty. Chain-specific shocks (e.g., Arbitrum ecosystem airdrop/DeFi booms, concurrent non-GMX incentives, or Avalanche liquidity shifts) cannot be fully separated. Failing to reject parallel pre-trends (`p > 0.05`) is a **necessary diagnostic, NOT proof of causal identification**.",
         "",
-        "## 1. Parallel-Trends Pre-Test (`2023-08-15` to `2023-11-07`, 85 Pre-Treatment Days)",
+        "## 1. Pre-Trend Diagnostic & In-Time Placebo Test (`2023-08-15` to `2023-11-07`, HAC lag=14)",
         "",
-        "| Outcome (`log1p`) | Pre-Period Differential Trend (`t × treat`) | HAC p-value | Parallel Trends Plausible? |",
-        "| --- | ---: | ---: | --- |",
-        f"| Daily Volume (`total_volume_usd`) | `{pt_vol['slope_diff']:+.5f}` | `{pt_vol['p_value']:.4f}` | {'Yes (p > 0.05)' if pt_vol['passed_005'] else 'Caution (p <= 0.05, interpret as upper bound)'} |",
-        f"| Daily Protocol Fees (`total_fee_usd`) | `{pt_fee['slope_diff']:+.5f}` | `{pt_fee['p_value']:.4f}` | {'Yes (p > 0.05)' if pt_fee['passed_005'] else 'Caution (p <= 0.05, interpret as upper bound)'} |",
+        "| Paired Log-Diff Outcome | Pre-Trend Slope (`95% CI`) | Pre-Trend p-val | In-Time Placebo (`2023-09-25`) β (SE) | Placebo p-val |",
+        "| --- | --- | ---: | --- | ---: |",
+        f"| Volume (`Δlog1p`) | `{pt_vol['slope']:+.5f}` (`[{pt_vol['slope_ci95'][0]:+.5f}, {pt_vol['slope_ci95'][1]:+.5f}]`) | `{pt_vol['slope_pval']:.4f}` | `{pt_vol['placebo_beta']:+.4f}` (`{pt_vol['placebo_se']:.4f}`) | `{pt_vol['placebo_pval']:.4f}` |",
+        f"| Protocol Fees (`Δlog1p`) | `{pt_fee['slope']:+.5f}` (`[{pt_fee['slope_ci95'][0]:+.5f}, {pt_fee['slope_ci95'][1]:+.5f}]`) | `{pt_fee['slope_pval']:.4f}` | `{pt_fee['placebo_beta']:+.4f}` (`{pt_fee['placebo_se']:.4f}`) | `{pt_fee['placebo_pval']:.4f}` |",
         "",
-        "## 2. Difference-in-Differences Causal Lift & Post-Incentive Decay",
+        "## 2. Paired-Difference DiD Results (Log & Level Specifications, HAC lag=14)",
         "",
-        "### A. Daily Trading Volume DiD (`log1p(total_volume_usd)`, Newey-West HAC SEs)",
+        "### A. Daily Volume (`total_volume_usd`)",
         "",
-        "| Regime | DiD Coef (`β`) | HAC SE | p-value | Causal Lift % (95% CI) | Actual Arb Vol ($B) | DiD Incremental Vol ($B) |",
-        "| --- | ---: | ---: | ---: | --- | ---: | ---: |",
+        "| Regime | Log DiD β (HAC SE) | p-val | Implied % Lift (95% CI) | Level DiD ($M/day, p-val) | Incremental Vol $B (95% CI) |",
+        "| --- | --- | ---: | --- | --- | --- |",
     ]
     for r in vol_res:
         md.append(
-            f"| `{r['regime']}` | `{r['beta_log']:+.4f}` | `{r['se_hac']:.4f}` | `{r['p_value']:.4f}` | "
+            f"| `{r['regime']}` | `{r['beta_log']:+.4f}` (`{r['se_hac']:.4f}`) | `{r['p_value']:.4f}` | "
             f"**`{r['pct_lift']:+.1f}%`** (`[{r['ci95_lo_pct']:+.1f}%, {r['ci95_hi_pct']:+.1f}%]`) | "
-            f"${r['actual_usd']/1e9:.2f}B | ${r['incremental_usd']/1e9:+.2f}B |"
+            f"`${r['level_did_usd_per_day']/1e6:+.1f}M` (`p={r['level_p_value']:.4f}`) | "
+            f"`${r['incremental_usd']/1e9:+.2f}B` (`[${r['incremental_ci95_lo_usd']/1e9:+.2f}B, ${r['incremental_ci95_hi_usd']/1e9:+.2f}B]`) |"
         )
 
     md += [
         "",
-        "### B. Daily Protocol Fees DiD (`log1p(total_fee_usd)`, Newey-West HAC SEs)",
+        "### B. Daily Protocol Fees (`total_fee_usd`)",
         "",
-        "| Regime | DiD Coef (`β`) | HAC SE | p-value | Causal Lift % (95% CI) | Actual Arb Fees ($M) | DiD Incremental Fees ($M) |",
-        "| --- | ---: | ---: | ---: | --- | ---: | ---: |",
+        "| Regime | Log DiD β (HAC SE) | p-val | Implied % Lift (95% CI) | Level DiD ($K/day, p-val) | Incremental Fees $M (95% CI) |",
+        "| --- | --- | ---: | --- | --- | --- |",
     ]
     for r in fee_res:
         md.append(
-            f"| `{r['regime']}` | `{r['beta_log']:+.4f}` | `{r['se_hac']:.4f}` | `{r['p_value']:.4f}` | "
+            f"| `{r['regime']}` | `{r['beta_log']:+.4f}` (`{r['se_hac']:.4f}`) | `{r['p_value']:.4f}` | "
             f"**`{r['pct_lift']:+.1f}%`** (`[{r['ci95_lo_pct']:+.1f}%, {r['ci95_hi_pct']:+.1f}%]`) | "
-            f"${r['actual_usd']/1e6:.2f}M | ${r['incremental_usd']/1e6:+.2f}M |"
+            f"`${r['level_did_usd_per_day']/1e3:+.1f}K` (`p={r['level_p_value']:.4f}`) | "
+            f"`${r['incremental_usd']/1e6:+.2f}M` (`[${r['incremental_ci95_lo_usd']/1e6:+.2f}M, ${r['incremental_ci95_hi_usd']/1e6:+.2f}M]`) |"
         )
 
     md += [
         "",
-        "## 3. STIP Incentive Unit Economics & ROI (`2023-11-08` to `2024-03-29`)",
+        "## 3. Robustness Checks: HAC Lag (`7/14/28d`) & Pre-Period Baseline Sensitivity (`STIP_ACTIVE`)",
         "",
-        f"- **Real Average `ARBUSDT` Close Price (STIP window)**: `${avg_arb_price_stip:.4f}` (Binance public daily klines)",
-        f"- **STIP Total Grant Cost (12M ARB)**: `${stip_cost_total_usd/1e6:.2f}M` | **Direct Trading + LP Allocation (10M ARB)**: `${stip_cost_direct_usd/1e6:.2f}M`",
-        f"- **DiD Incremental Trading Volume**: `${stip_vol_inc/1e9:.2f}B` → **`${stip_vol_per_usd:,.1f}` incremental volume per $1 direct ARB subsidy**",
-        f"- **DiD Incremental Protocol Fees**: `${stip_fee_inc/1e6:.2f}M` → **Direct Fee ROI = `{stip_fee_roi_direct*100:.1f}%`** (Total Grant Fee ROI = `{stip_fee_roi_total*100:.1f}%`)",
+        "| Sensitivity Dimension | Setting | Volume β (SE, p-val) | Fee β (SE, p-val) |",
+        "| --- | --- | --- | --- |",
+    ]
+    for rv, rf in zip(lag_sens_vol, lag_sens_fee):
+        md.append(f"| HAC Max Lags | `{rv['maxlags']}d` | `{rv['beta_log']:+.4f}` (`{rv['se_hac']:.4f}`, `p={rv['p_value']:.4f}`) | `{rf['beta_log']:+.4f}` (`{rf['se_hac']:.4f}`, `p={rf['p_value']:.4f}`) |")
+    for rv, rf in zip(base_sens_vol, base_sens_fee):
+        md.append(f"| Pre-Period Start | `{rv['pre_start']}` | `{rv['beta_log']:+.4f}` (`{rv['se_hac']:.4f}`, `p={rv['p_value']:.4f}`) | `{rf['beta_log']:+.4f}` (`{rf['se_hac']:.4f}`, `p={rf['p_value']:.4f}`) |")
+
+    md += [
         "",
-        "> **Business Takeaway**: Like most Web3 token-subsidy campaigns, direct fee ROI during the subsidy window alone is typically `< 100%` unless the incentive permanently shifts the organic post-incentive baseline (sticky TVL & trader habit). Comparing `STIP_ACTIVE` vs. `POST_STIP_COOLDOWN` and `POST_INCENTIVE_ORGANIC` above directly quantifies how much lift survived after ARB emissions stopped.",
+        "## 4. STIP Budget Cost Recovery Scenarios (Not Net ROI)",
         "",
-        "![Incentive DiD & ROI](figures/fig03_incentive_did_roi.png)",
+        f"> **Cost Valuation Note**: Because transaction-level ARB disbursement & clawback ledgers are not ingested here, costs are valued under **public budget allocation scenarios** using the real STIP-window average Binance `ARBUSDT` daily close (`${avg_arb_stip:.4f}`). Under GMX v2's public fee split (63% GM LPs / 27% GMX Stakers / 10% Protocol Treasury), **Gross Fee Recovery** includes LP fees and is **NOT protocol net ROI**; **Protocol+Staker Recovery (37%)** reflects fees retained outside LPs.",
+        "",
+        "| Budget Scenario | Budget Cost ($M) | Incremental Vol / $1 | Gross Fee Recovery % (95% CI) | Protocol+Staker (37%) Recovery % |",
+        "| --- | ---: | ---: | --- | ---: |",
+    ]
+    for s in scenarios:
+        md.append(
+            f"| {s['scenario']} | `${s['budget_usd']/1e6:.2f}M` | `${s['vol_per_usd']:,.1f}` | "
+            f"**`{s['gross_fee_recovery_pct']:.1f}%`** (`[{s['gross_fee_recovery_ci95'][0]:.1f}%, {s['gross_fee_recovery_ci95'][1]:.1f}%]`) | "
+            f"`{s['protocol_staker_recovery_pct']:.1f}%` |"
+        )
+
+    md += [
+        "",
+        "![Incentive DiD & Event Study](figures/fig03_incentive_did_roi.png)",
     ]
     (REPORT_DIR / "INCENTIVE_DID_ROI_REPORT.md").write_text("\n".join(md) + "\n", encoding="utf-8")
 
     metrics = {
-        "avg_arb_price_stip_usd": round(avg_arb_price_stip, 4),
-        "stip_cost_direct_usd": round(stip_cost_direct_usd, 2),
-        "stip_vol_did_lift_pct": vol_res[0]["pct_lift"],
-        "stip_vol_did_pval": vol_res[0]["p_value"],
-        "stip_fee_did_lift_pct": fee_res[0]["pct_lift"],
-        "stip_incremental_vol_usd": stip_vol_inc,
+        "stip_vol_did_log_beta": vol_res[0]["beta_log"],
+        "stip_vol_did_hac14_pval": vol_res[0]["p_value"],
+        "stip_vol_level_did_m_day": round(vol_res[0]["level_did_usd_per_day"] / 1e6, 2),
+        "stip_fee_did_log_beta": fee_res[0]["beta_log"],
+        "stip_fee_did_hac14_pval": fee_res[0]["p_value"],
         "stip_incremental_fee_usd": stip_fee_inc,
-        "stip_direct_fee_roi": round(stip_fee_roi_direct, 4),
-        "stip_vol_per_subsidy_usd": round(stip_vol_per_usd, 2),
-        "post_stip_vol_did_lift_pct": vol_res[1]["pct_lift"],
-        "organic_vol_did_lift_pct": vol_res[3]["pct_lift"],
+        "stip_incremental_fee_ci95": [stip_fee_lo, stip_fee_hi],
+        "mid_10m_gross_fee_recovery_pct": scenarios[1]["gross_fee_recovery_pct"],
+        "mid_10m_proto_staker_recovery_pct": scenarios[1]["protocol_staker_recovery_pct"],
+        "placebo_vol_pval": pt_vol["placebo_pval"],
     }
-    print("[DID_ROI]", json.dumps(metrics))
+    print("[DID_AUDIT]", json.dumps(metrics))
     return metrics
 
 
