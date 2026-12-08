@@ -21,7 +21,7 @@ Built for **Web3 Growth Data Analyst / Channel Operations / Business Finance & M
   - **All Converted Referred Traders** (anchored at inclusive first observed post-bind trade, right-censoring calibrated): Exact Day +7 **`21.51%`** (`436/2,027`) / Rolling D1–7 **`62.66%`** (`1,270/2,027`); Exact Day +30 **`14.01%`** (`241/1,720`) / Rolling D8–30 **`53.95%`** (`928/1,720`).
 - **Date-Paired DiD Evaluation of Arbitrum STIP (`2023-11-08` to `2024-03-29`) & Budget Cost Recovery**:
   - Paired cross-chain difference series (`Δy_t = log1p(Y_arb,t) - log1p(Y_avax,t)`, Newey-West HAC `lag=14` with `7/14/28d` lag & baseline sensitivity, monthly Event Study, and `2023-09-25` in-time placebo `p = 0.4203`). *Causal Limit*: `N_treated = 1` vs `N_control = 1` cannot isolate concurrent chain-level shocks; pre-trend `p > 0.05` is a diagnostic, not causal proof.
-  - **Multiplicative Counterfactual (Log-DiD)**: Volume `+116.1%` (`+$15.93B`), Protocol Fees `+94.7%` (`+$11.82M`, 95% CI `[$9.10M, $14.06M]`); **Level DiD**: `+$168.56M/day` volume, `+$124.9K/day` fees. Post-STIP lift decays sharply toward baseline after emissions stop.
+  - **Multiplicative Counterfactual (Log-DiD)**: Volume `+116.1%` (`+$15.93B`), Protocol Fees `+94.7%` (`+$11.82M`, 95% CI `[$9.10M, $14.06M]`); **Level DiD**: `+$168.6M/day` volume, `+$141.0K/day` fees (`p < 0.0001`). Post-STIP log-lift decays sharply toward baseline after emissions stop.
   - **Budget-Scenario Cost Recovery (NOT Net ROI)**: Under the public 12M ARB STIP grant (Arbitrum DAO STIP, Nov 2023; 10M ARB direct trading+LP mid-scenario @ real avg Binance `ARBUSDT = $1.6156` → `$16.16M`), **Budget-Scenario Gross Fee Recovery Ratio = `73.2%`** (95% CI `[56.3%, 87.0%]`), and under GMX v2's public fee-split assumption (`63%` GM LPs / `27%` GMX Stakers / `10%` Treasury → `37%` non-LP), **Assumed 37% Protocol+Staker Recovery Ratio = `27.1%`**.
 - **Self-Referral & Manual-Review Risk-Signal Audit**:
   - `NO_RULE_HIT` (`2,825` traders, `$352.9K` = `65.84%`).
@@ -44,7 +44,7 @@ Built for **Web3 Growth Data Analyst / Channel Operations / Business Finance & M
 
 ### 3. 日期配对 DiD 评估 STIP 激励与预算回收情景（[INCENTIVE_DID_ROI_REPORT.md](reports/INCENTIVE_DID_ROI_REPORT.md)）
 - 构造日度跨链差值序列（Arbitrum 实验组 vs Avalanche 对照组，Newey-West HAC `7/14/28d` 滞后敏感性 + 月度 Event Study + `2023-09-25` 事前安慰剂检验 `p = 0.4203`）。**因果边界声明**：仅 1 条处理链与 1 条对照链，无法完全剥离链级同期生态冲击，事前趋势 `p > 0.05` 不等于因果识别成立。
-- **乘法反事实估计（对数 DiD）**：STIP 期间成交额 `+116.1%`（`+$15.93B`）、协议总手续费 `+94.7%`（`+$11.82M`，95% CI `[$9.10M, $14.06M]`）；**水平值 DiD**：日均增量成交额 `+$168.56M/天`、手续费 `+$124.9K/天`；激励结束后提升迅速回落。
+- **乘法反事实估计（对数 DiD）**：STIP 期间成交额 `+116.1%`（`+$15.93B`）、协议总手续费 `+94.7%`（`+$11.82M`，95% CI `[$9.10M, $14.06M]`）；**水平值 DiD**：日均增量成交额 `+$168.6M/天`、手续费 `+$141.0K/天`（`p < 0.0001`）；激励结束后对数相对提升迅速回落。
 - **预算成本回收情景（非净 ROI）**：依据 Arbitrum DAO 公开 STIP 1,200 万 ARB 拨款（[Arbitrum Governance STIP](https://forum.arbitrum.foundation/)，2023-11 启动；对照组 Avalanche 未获 Arbitrum DAO ARB 拨款），在 1,000 万 ARB 直投情景（按同期真实 Binance `ARBUSDT` 均价 `$1.6156` 折算 `$16.16M`）下：**总手续费回收率 = `73.2%`**（95% CI `[56.3%, 87.0%]`）；按 GMX v2 公开费用分配情景假设（63% GM LP / 27% GMX 质押者 / 10% 国库 → 非 LP 侧 `37%`），**协议与质押者侧回收率 = `27.1%`**。
 
 ### 4. 同址自推与风险信号人工审核队列（[ANTI_SYBIL_LEAKAGE_REPORT.md](reports/ANTI_SYBIL_LEAKAGE_REPORT.md)）
