@@ -1,47 +1,56 @@
-# GMX v2 Growth, Referral Channel, Incentive DiD & Anti-Sybil Analytics
+# GMX v2 Growth, Referral Channel, Incentive DiD & Risk-Signal Analytics
 
-> **Web3 Exchange Growth, Channel & Marketing Risk Analytics Portfolio** | Built on **100% real on-chain GMX v2 data** (Arbitrum & Avalanche Subsquid + real Binance `ARBUSDT` historical prices) — **zero synthetic users, zero simulated markets, zero fabricated labels**.
+> **Web3 Exchange Growth, Channel & Marketing Risk Analytics Portfolio** | Built on **100% real on-chain GMX v2 data** (Arbitrum & Avalanche Subsquid + real Binance `ARBUSDT` daily closes; independently cross-checked 3/3 against Arbitrum One JSON-RPC) — **zero synthetic users, zero simulated markets, zero fabricated fraud labels**.
 >
-> **Tech Stack**: `SQL (DuckDB)` · `Python` · `Causal Inference (Natural-Experiment DiD + Newey-West HAC)` · `A/B Power Analysis` · `Excel (Formula-Driven Weekly Ops Report)` · `Tableau Public CSV Marts` · `pytest`
+> **Tech Stack**: `SQL (DuckDB)` · `Python` · `Date-Paired DiD (Newey-West HAC 7/14/28d + Event Study + Placebo)` · `Pre-Experiment A/B Power Analysis` · `Excel (Formula-Driven Weekly Ops Report)` · `Tableau Public CSV Marts` · `pytest`
 
-[English Summary](#english-summary) · [核心业务发现](#核心业务发现) · [可视化图表](#可视化图表) · [交付物与复现](#交付物与复现)
+[English Summary](#english-summary) · [核心业务发现](#核心业务发现) · [可视化图表](#可视化图表) · [交付物与复现](#交付物与复现) · [最终审计报告](AUDIT_FINAL_REPORT.md)
 
 ---
 
 ## English Summary
 
-Designed specifically for **Web3 Growth Data Analyst / Channel Operations Analyst / Business Finance & Marketing Risk** roles, this project analyzes real GMX v2 referral operations (`2026-06-01` to `2026-11-30` full census: **374 affiliates**, **2,935 active referred traders**, **113,073 new referral bindings**, **$9.00B referred volume**) and evaluates Arbitrum's **12M ARB STIP / LTIPP** incentive campaigns (`2023-08-01` to `2024-12-31`):
+Built for **Web3 Growth Data Analyst / Channel Operations / Business Finance & Marketing Risk** roles using real GMX v2 Arbitrum referral API census data (`2026-06-01` to `2026-11-30`: **374 active affiliates**, **2,935 active referred traders**, **112,985 unique bound addresses**, **$9.00B referred volume** — *note: referral-endpoint census only, not total GMX platform volume*) plus a 3.4-year dual-chain daily panel (`2023-08-01` to `2026-12-06`, 0 missing days):
 
-- **Channel & Affiliate Performance**: Top 1% (`4` affiliates) drive **70.31%** of referred volume (Top 10 = **84.5%**); total 6-month channel subsidy reached **$535.9K** (`$245.0K` rebates + `$290.9K` trader discounts, `0.60 bps` blended cost).
-- **Acquisition Funnel & Simpson's Paradox**: Blended bind-to-trade conversion appears to be `1.85%` (`2,094 / 112,985`) because `111,364` wallets auto-bound GMX's official protocol discount codes (`0.63%` conversion). Isolating **External Affiliate / KOL channels** reveals **`86.21%`** bind-to-trade conversion, **`63.3%` D7 repeat**, and **`49.1%` D30 retention** (strictly deduplicated to 1 row per unique trader, post-bind volume only, right-censoring calibrated with Wilson 95% CIs).
-- **Natural-Experiment DiD (Arbitrum vs. Avalanche) — STIP Incentive ROI**: Using GMX v2 on Avalanche (identical protocol, 0 ARB subsidy) as a natural control group (**parallel-trends pre-test passed**: `p = 0.790` volume, `p = 0.778` fees; post-launch stabilized baseline `2023-08-15` to `2023-11-07`), STIP drove statistically significant **`+116.1%`** incremental volume (`p = 0.0027`, `+$15.93B`, **`$986.2` volume per $1 direct ARB subsidy**) and **`+94.7%`** incremental fees (`p = 0.0121`, `+$11.82M` → **`73.2%` Direct Fee ROI** at real avg Binance `ARBUSDT = $1.6156`). Post-STIP lift decayed sharply (`+39.3%`, `p = 0.196` cooldown → organic baseline indistinguishable from zero), quantifying mercenary liquidity decay.
-- **Anti-Sybil & Rebate Leakage Audit**: Just **59 deterministic exact self-referral addresses (`trader == affiliate`, 2.01% of traders)** captured **`$133,986` = `25.00%`** of all referral subsidies (`$1.65B` volume). Including 1-to-1 dedicated whale proxies (`35`), captive affiliates (`9`), and burst wash suspects (`7`), **3.75% of traders accounted for `$183,046` (`34.16%`) of total payouts**.
-- **Actionable Deliverables**: Data-grounded **A/B Experiment Design** (MDE, power analysis, SRM & guardrails), a **formatted multi-sheet Excel Weekly Ops Report** with live formulas, a **SQL Casebook**, and **5 Tableau Public–ready CSV marts**.
+- **Channel & Affiliate Performance (Native vs. Snapshot Attribution Separated)**:
+  - *Native historical affiliate aggregation* (`affiliateReferralTradeStatsByHours`): `374` active affiliates (`188` ≥`$100K`), `$9.00B` referred volume, `$244.97K` rebates (`0.27 bps`), `$290.93K` trader discounts (`$535.90K` combined subsidy = `0.60 bps`); Top 1% (`4` affiliates) drive `70.31%` of volume (Top 10 = `84.5%`).
+  - *Current-snapshot `traderReferrals` mapping*: explicitly separated from native affiliate stats because `traderReferrals` reflects latest bound code only (`4.8%` of historical affiliate volume maps to 0 current traders due to later code switching).
+- **Timestamp-Calibrated Acquisition Funnel & Exact vs. Interval Retention**:
+  - Strictly deduplicated to `112,985` unique bound addresses (`112,406` new-to-window + `579` existing traders binding a new code), using binding timestamp `bind_ts` vs. hourly trade buckets (`1,217` same-hour ambiguous binds flagged). Unverified codes are classified as `UNKNOWN`.
+  - **External Affiliate / KOL (`n = 1,588`)**: Strict post-bind-hour conversion **`77.46%`**, Inclusive (`>= bind hour`) conversion **`86.21%`**, Fixed D7 bind-to-trade conversion **`84.69%`**; Exact Day +7 retention **`20.6%`** / Rolling D1–7 repeat **`63.3%`**; Exact Day +30 **`12.4%`** / Rolling D8–30 **`49.1%`**.
+  - **All Converted Referred Traders** (anchored at inclusive first observed post-bind trade, right-censoring calibrated): Exact Day +7 **`21.51%`** (`436/2,027`) / Rolling D1–7 **`62.66%`** (`1,270/2,027`); Exact Day +30 **`14.01%`** (`241/1,720`) / Rolling D8–30 **`53.95%`** (`928/1,720`).
+- **Date-Paired DiD Evaluation of Arbitrum STIP (`2023-11-08` to `2024-03-29`) & Budget Cost Recovery**:
+  - Paired cross-chain difference series (`Δy_t = log1p(Y_arb,t) - log1p(Y_avax,t)`, Newey-West HAC `lag=14` with `7/14/28d` lag & baseline sensitivity, monthly Event Study, and `2023-09-25` in-time placebo `p = 0.4203`). *Causal Limit*: `N_treated = 1` vs `N_control = 1` cannot isolate concurrent chain-level shocks; pre-trend `p > 0.05` is a diagnostic, not causal proof.
+  - **Multiplicative Counterfactual (Log-DiD)**: Volume `+116.1%` (`+$15.93B`), Protocol Fees `+94.7%` (`+$11.82M`, 95% CI `[$9.10M, $14.06M]`); **Level DiD**: `+$168.56M/day` volume, `+$124.9K/day` fees. Post-STIP lift decays sharply toward baseline after emissions stop.
+  - **Budget-Scenario Cost Recovery (NOT Net ROI)**: Under the public 12M ARB STIP grant (Arbitrum DAO STIP, Nov 2023; 10M ARB direct trading+LP mid-scenario @ real avg Binance `ARBUSDT = $1.6156` → `$16.16M`), **Budget-Scenario Gross Fee Recovery Ratio = `73.2%`** (95% CI `[56.3%, 87.0%]`), and under GMX v2's public fee-split assumption (`63%` GM LPs / `27%` GMX Stakers / `10%` Treasury → `37%` non-LP), **Assumed 37% Protocol+Staker Recovery Ratio = `27.1%`**.
+- **Self-Referral & Manual-Review Risk-Signal Audit**:
+  - `NO_RULE_HIT` (`2,825` traders, `$352.9K` = `65.84%`).
+  - `SELF_REFERRAL_SAME_ADDRESS` (`trader == affiliate`, `59` addresses): **`$133,986`** (`25.00%`) risk-associated subsidy payout (`$77,439` affiliate rebate portion). *Note*: GMX v2 smart contracts do not prohibit self-referral on-chain; reported strictly as a policy-efficiency finding, not a violation claim.
+  - Heuristic signals (`MANUAL_REVIEW_1TO1_PROXY`, `CAPTIVE_AFFILIATE`, `BURST_VOLUME`; `51` addresses): `$49,061` (`9.15%`) flagged for human ops review. Confirmed fraud loss = **N/A** (no KYC/ground-truth labels).
+- **Pre-Experiment A/B Design Proposal (Not Executed)**: Separates Post-First-Trade randomization, Bind-Time ITT randomization, and Affiliate Cluster randomization (`DEFF`), alongside a formula-driven 4-sheet Excel weekly ops workbook and 5 Tableau Public CSV marts.
 
 ---
 
 ## 核心业务发现（100% 真实链上数据）
 
-### 1. 渠道质量与代理分层（[CHANNEL_PERFORMANCE_REPORT.md](reports/CHANNEL_PERFORMANCE_REPORT.md)）
-- 6 个月全量普查（`2026-06` 至 `2026-11`）：活跃代理 **`374`** 家、有效代理（≥`$100K`）**`188`** 家（`50.3%`）、推荐成交额 **`$9.00B`**、总渠道成本 **`$535.9K`**（代理返佣 `$245.0K` + 交易者折扣 `$290.9K`，综合 `0.60 bps`）。
-- 呈现极端二八效应：**Top 1%（4 家代理）贡献 `70.31%` 成交额**（Top 10 占 `84.5%`，Top 20 占 `92.4%`）。
+### 1. 渠道质量与归属边界（[CHANNEL_PERFORMANCE_REPORT.md](reports/CHANNEL_PERFORMANCE_REPORT.md)）
+- **原生代理侧聚合统计**（GMX v2 Arbitrum 推荐接口 6 个月普查，非 GMX 全平台全量交易）：活跃代理 **`374`** 家、有效代理（≥`$100K`）**`188`** 家（`50.3%`）、推荐成交额 **`$9.00B`**、总渠道补贴 **`$535.90K`**（代理返佣 `$244.97K` + 交易折扣 `$290.93K`，综合 `0.60 bps`）；**Top 1%（4 家代理）贡献 `70.31%` 成交额**（Top 10 占 `84.5%`）。
+- **当前快照映射推断统计**：明确标注 `traderReferrals` 仅保存最新绑定关系（`4.8%` 历史代理成交额因用户后续改绑而对应 0 当前映射用户），与原生聚合统计严格隔离呈现。
 
-### 2. 拉新漏斗与生命周期（[FUNNEL_LIFECYCLE_REPORT.md](reports/FUNNEL_LIFECYCLE_REPORT.md)）
-- **拆解混合漏斗陷阱**：严格按唯一地址去重（`112,985` 户）并仅统计绑定后成交额（`$6.35B ≤ $9.00B`）后，整体绑定→首单转化率仅 `1.85%`，原因是 GMX 官方自动折扣码（`DIRECT_GMX_DISCOUNT` / `EARNED_TRADER_DISCOUNT`）占了 `111,364` 户（转化 `0.63%`）；剔除后，**外部 KOL/代理渠道的绑定→首单转化率高达 `86.21%`**，校准后的 **D7 复交易率 `63.3%`**、**D30 留存 `49.1%`**。
-- **五阶段生命周期分层**（截至 `2026-11-30`）：`14.0%` 的 `MATURE_CORE`（412 户，中位活跃 51 天）贡献 **`68.8%`（`$6.19B`）** 成交额；`20.0%` 的 `DORMANT_AT_RISK`（586 户，历史成交 `$1.14B`）是召回核心池。
+### 2. 时间戳校准漏斗与留存（[FUNNEL_LIFECYCLE_REPORT.md](reports/FUNNEL_LIFECYCLE_REPORT.md)）
+- 严格按唯一地址去重（`112,985` 户，含 `112,406` 新增与 `579` 已有交易者改绑），按 `bind_ts` 与小时桶对齐并披露 `1,217` 户同小时模糊交易；无归属或空码归为 `UNKNOWN`。
+- **外部代理 / KOL 渠道（`n = 1,588`）**：严格绑定后（`> bind hr`）转化率 **`77.46%`**，包含同小时成交的宽松口径 **`86.21%`**，固定 D7 绑定转化 **`84.69%`**；精确 D7 留存 **`20.6%`** / 区间 D1–7 复交易 **`63.3%`**；精确 D30 **`12.4%`** / 区间 D8–30 **`49.1%`**。
+- **全量转化交易者**（以包含同小时的首次观察成交为起点、右侧校准分母）：精确 D7 留存 **`21.51%`**（区间 D1–7 复交易 **`62.66%`**），精确 D30 留存 **`14.01%`**（区间 D8–30 复交易 **`53.95%`**）。
 
-### 3. 自然实验 DiD 评估 Arbitrum STIP 激励 ROI（[INCENTIVE_DID_ROI_REPORT.md](reports/INCENTIVE_DID_ROI_REPORT.md)）
-- **自然实验设计**：以获得 1,200 万 ARB 激励的 **GMX v2 Arbitrum** 为实验组，以完全相同协议但零激励的 **GMX v2 Avalanche** 为对照组，剔除上线前两周冷启动噪声（基期 `2023-08-15` 至 `2023-11-07`，85 天），使用 Newey-West HAC 稳健标准误检验。
-- **事前平行趋势检验通过**：成交额 `p = 0.7899`、协议手续费 `p = 0.7776`。
-- **STIP 激励效果与 ROI**（按同期真实 Binance `ARBUSDT` 日均收盘价 `$1.6156` 折算，1,000 万直投激励成本 `$16.16M`）：
-  - 因果增量成交额 **`+$15.93B`**（**`+116.1%`, `p = 0.0027`**），每 `$1` 补贴撬动 **`$986.2`** 增量成交额；
-  - 因果增量手续费 **`+$11.82M`**（**`+94.7%`, `p = 0.0121`**），**直接手续费 ROI = `73.2%`**（含生态拨款 1,200 万 ARB 口径为 `61.0%`）。
-- **雇佣兵流动性衰减**：激励结束后，成交额 DiD 提升迅速回落（冷却期 `+39.3%, p = 0.196` → 停发后回归基准），实证说明纯代币补贴难以长期固化留存。
+### 3. 日期配对 DiD 评估 STIP 激励与预算回收情景（[INCENTIVE_DID_ROI_REPORT.md](reports/INCENTIVE_DID_ROI_REPORT.md)）
+- 构造日度跨链差值序列（Arbitrum 实验组 vs Avalanche 对照组，Newey-West HAC `7/14/28d` 滞后敏感性 + 月度 Event Study + `2023-09-25` 事前安慰剂检验 `p = 0.4203`）。**因果边界声明**：仅 1 条处理链与 1 条对照链，无法完全剥离链级同期生态冲击，事前趋势 `p > 0.05` 不等于因果识别成立。
+- **乘法反事实估计（对数 DiD）**：STIP 期间成交额 `+116.1%`（`+$15.93B`）、协议总手续费 `+94.7%`（`+$11.82M`，95% CI `[$9.10M, $14.06M]`）；**水平值 DiD**：日均增量成交额 `+$168.56M/天`、手续费 `+$124.9K/天`；激励结束后提升迅速回落。
+- **预算成本回收情景（非净 ROI）**：依据 Arbitrum DAO 公开 STIP 1,200 万 ARB 拨款（[Arbitrum Governance STIP](https://forum.arbitrum.foundation/)，2023-11 启动；对照组 Avalanche 未获 Arbitrum DAO ARB 拨款），在 1,000 万 ARB 直投情景（按同期真实 Binance `ARBUSDT` 均价 `$1.6156` 折算 `$16.16M`）下：**总手续费回收率 = `73.2%`**（95% CI `[56.3%, 87.0%]`）；按 GMX v2 公开费用分配情景假设（63% GM LP / 27% GMX 质押者 / 10% 国库 → 非 LP 侧 `37%`），**协议与质押者侧回收率 = `27.1%`**。
 
-### 4. 反薅羊毛与返佣漏洞量化（[ANTI_SYBIL_LEAKAGE_REPORT.md](reports/ANTI_SYBIL_LEAKAGE_REPORT.md)）
-- **零误伤确凿自推（`trader == affiliate`）**：仅 **`59` 个地址（占交易者 `2.01%`）** 就套取了 **`$133,985.77`**，占全部返佣与折扣支出的 **`25.00%`**（头号自推账号 `Tarantel0815` 单户 6 个月套走 `$66.16K`）。
-- 叠加 1 对 1 专属马甲鲸鱼（35 户，`$39.8K`）、受控代理（9 户）与单小时突击刷量嫌疑（7 户），**`3.75%`（110 户）占走了 `34.16%`（`$183.0K`）的补贴支出**。
-- 输出 3 条可落地交易所风控策略：合约层拦截 `trader == affiliate`、升级 Partner 返佣要求 `≥5` 独立交易者且单户占比 `≤70%`、周返佣 >`$5K` 实行 T+2 延时审核。
+### 4. 同址自推与风险信号人工审核队列（[ANTI_SYBIL_LEAKAGE_REPORT.md](reports/ANTI_SYBIL_LEAKAGE_REPORT.md)）
+- 未命中规则组统一标为 `NO_RULE_HIT`（`2,825` 户，`$352.9K` = `65.84%`）。
+- **同址自推（`SELF_REFERRAL_SAME_ADDRESS`, `trader == affiliate`）**：`59` 个地址关联补贴 **`$133,985.77`**（占 `25.00%`，其中代理返佣部分 `$77,439.00`）。由于 GMX v2 合约未在链上禁止自推，本项仅作**返佣政策效率评估**，不对任何具体账户作违规认定。
+- **启发式待审信号（`MANUAL_REVIEW_*`）**：`51` 个地址关联补贴 `$49,061`（`9.15%`），归入人工复核队列；无 KYC/人工审核标签，**确认违规损失记为 N/A**（不虚构 Precision/Recall）。
 
 ---
 
@@ -50,55 +59,29 @@ Designed specifically for **Web3 Growth Data Analyst / Channel Operations Analys
 ### 1. 渠道质量与帕累托集中度
 ![Channel Quality](reports/figures/fig01_channel_quality.png)
 
-### 2. 拉新漏斗、留存与生命周期分层
+### 2. 时间戳校准漏斗与留存敏感性
 ![Funnel & Lifecycle](reports/figures/fig02_funnel_lifecycle.png)
 
-### 3. 自然实验 DiD 激励 ROI 与雇佣兵流动性衰减
+### 3. 日期配对 DiD、Event Study 与预算回收情景
 ![Incentive DiD & ROI](reports/figures/fig03_incentive_did_roi.png)
 
-### 4. 自推与反薅羊毛补贴流失审计
-![Anti-Sybil Leakage](reports/figures/fig04_anti_sybil_leakage.png)
+### 4. 同址自推与待审风险信号关联补贴审计
+![Risk Signal Audit](reports/figures/fig04_anti_sybil_leakage.png)
 
 ---
 
 ## 交付物与复现
 
-```text
-├── src/
-│   ├── ingest/fetch_gmx_data.py             # Arbitrum + Avalanche Subsquid & Binance 真实数据幂等采集
-│   ├── warehouse/build_warehouse.py         # DuckDB ODS → DWD → ADS 分层数仓
-│   ├── analysis/
-│   │   ├── analyze_channels.py              # 渠道质量、代理分层与帕累托集中度
-│   │   ├── analyze_funnel_retention.py      # 拉新漏斗（Wilson 95% CI）与五阶段生命周期
-│   │   ├── analyze_incentive_did.py         # Arbitrum vs Avalanche 自然实验 DiD 与 STIP ROI
-│   │   └── analyze_anti_sybil.py            # 自推与反薅羊毛补贴流失量化
-│   └── reporting/
-│       ├── build_excel_weekly_report.py     # 带动态公式的 4-Sheet Excel 运营周报生成器
-│       ├── export_tableau_marts.py          # 5 张 Tableau Public 宽表导出
-│       └── generate_ab_design.py            # 基于真实基线的 A/B 实验设计（MDE / 功效分析 / 护栏指标）
-├── sql/growth_analytics_casebook.sql        # 6 个生产级 SQL 分析案例（窗口函数、漏斗、DiD、反作弊）
-├── data/tableau_exports/                    # 5 张可直接上传 Tableau Public 的真实数据宽表 CSV
-├── reports/
-│   ├── CHANNEL_PERFORMANCE_REPORT.md
-│   ├── FUNNEL_LIFECYCLE_REPORT.md
-│   ├── INCENTIVE_DID_ROI_REPORT.md
-│   ├── ANTI_SYBIL_LEAKAGE_REPORT.md
-│   ├── AB_EXPERIMENT_DESIGN.md              # A/B 实验方案（含真实样本量与运行周期测算）
-│   ├── TABLEAU_DASHBOARD_GUIDE.md           # Tableau Public 4 视图搭建指南
-│   └── weekly_ops_report_2026-11.xlsx       # 真实数据生成的 4-Sheet 格式化 Excel 运营周报
-└── tests/test_growth_invariants.py          # 数据完整性、口径对账与防未来泄露单测
-```
+- **SQL Casebook**：[`sql/growth_analytics_casebook.sql`](sql/growth_analytics_casebook.sql)
+- **A/B 实验设计方案（未执行）**：[`reports/AB_EXPERIMENT_DESIGN.md`](reports/AB_EXPERIMENT_DESIGN.md)（区分首单后随机化、绑定时 ITT 与代理聚类随机化 `DEFF`）
+- **Excel 运营周报（4-Sheet 动态公式）**：[`reports/weekly_ops_report_2026-11.xlsx`](reports/weekly_ops_report_2026-11.xlsx)
+- **Tableau Public 宽表与指南**：[`data/tableau_exports/`](data/tableau_exports/) 与 [`reports/TABLEAU_DASHBOARD_GUIDE.md`](reports/TABLEAU_DASHBOARD_GUIDE.md)
+- **独立链上对账与审计报告**：[`reports/evidence/gmx_provenance_and_reconciliation.json`](reports/evidence/gmx_provenance_and_reconciliation.json) 与 [`AUDIT_FINAL_REPORT.md`](AUDIT_FINAL_REPORT.md)
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-
-# 1. 拉取真实链上数据
 python src/ingest/fetch_gmx_data.py
-
-# 2. 一键重建数仓、复算全部 4 份报告/图表、导出 Tableau 宽表与 A/B 方案
 MPLBACKEND=Agg python run_all.py
-
-# 3. 运行数据口径与工程不变式单测
 pytest -v tests/
 ```
